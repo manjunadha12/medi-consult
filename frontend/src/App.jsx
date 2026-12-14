@@ -14,6 +14,7 @@ import SignupSelect from './components/auth/SignupSelect';
 import PatientRegister from './components/auth/PatientRegister';
 import DoctorRegister from './components/auth/DoctorRegister';
 import ForgotPassword from './components/auth/ForgotPassword';
+import VerifySessionTransfer from './components/auth/VerifySessionTransfer';
 
 // Patient Components
 import PatientDashboard from './components/patient/PatientDashboard';
@@ -42,10 +43,6 @@ import GlobalCallListener from './components/common/GlobalCallListener';
 import GeneralSettings from './components/common/GeneralSettings';
 import ChatSystem from './components/common/ChatSystem';
 import GoToHospital from './components/patient/GoToHospital';
-import OfflineAppointmentsHub from './components/patient/OfflineAppointmentsHub';
-import HospitalCheckInDesk from './components/common/HospitalCheckInDesk';
-import DoctorOfflineQueue from './components/doctor/DoctorOfflineQueue';
-import AdminOfflineManagement from './components/admin/AdminOfflineManagement';
 
 // Doctor Components
 import DocDashboard from './components/doctor/DocDashboard';
@@ -171,7 +168,7 @@ const LayoutWrapper = ({ children }) => {
 
   const showSidebar = sidebarPref && user && !isPublicPage;
 
-  const showDock = showNeuralDock &&
+  const isPortalActive =
     user &&
     (user.role === 'patient' || user.role === 'doctor' || user.role === 'admin') &&
     !isPublicPage &&
@@ -181,10 +178,10 @@ const LayoutWrapper = ({ children }) => {
   return (
     <div className={`${theme === 'dark' ? 'dark' : 'light'} min-h-screen flex`}>
       {showSidebar && <Sidebar />}
-      <div className="flex-1 flex flex-col min-w-0 transition-all duration-500">
+      <div className={`flex-1 flex flex-col min-w-0 transition-all duration-500 ${isPortalActive ? 'pb-20 md:pb-0' : ''}`}>
         <GlobalCallListener />
         {children}
-        {showDock && <NeuralDock />}
+        {isPortalActive && <NeuralDock desktopVisible={showNeuralDock} />}
       </div>
     </div>
   );
@@ -227,6 +224,7 @@ function App() {
             <Route path="/register/patient" element={<PatientRegister />} />
             <Route path="/register/doctor" element={<DoctorRegister />} />
             <Route path="/forgot-password" element={<ForgotPassword />} />
+            <Route path="/verify-session-transfer" element={<VerifySessionTransfer />} />
 
             {/* Patient Routes */}
             <Route path="/patient/dashboard" element={<ProtectedRoute role="patient"><PatientDashboard /></ProtectedRoute>} />
@@ -253,17 +251,17 @@ function App() {
             <Route path="/patient/history" element={<ProtectedRoute role="patient"><PatientHistory /></ProtectedRoute>} />
             <Route path="/patient/diagnoses" element={<ProtectedRoute role="patient"><PatientDiagnosisHub /></ProtectedRoute>} />
             <Route path="/patient/go-to-hospital" element={<ProtectedRoute role="patient"><GoToHospital /></ProtectedRoute>} />
-            <Route path="/patient/offline-appointments" element={<ProtectedRoute role="patient"><OfflineAppointmentsHub /></ProtectedRoute>} />
-            <Route path="/hospital/check-in" element={<ProtectedRoute><HospitalCheckInDesk /></ProtectedRoute>} />
+            <Route path="/patient/offline-appointments" element={<Navigate to="/patient/dashboard" replace />} />
+            <Route path="/hospital/check-in" element={<Navigate to="/" replace />} />
             <Route path="/settings" element={<ProtectedRoute><GeneralSettings /></ProtectedRoute>} />
 
             {/* Doctor Routes */}
             <Route path="/doc-dashboard" element={<ProtectedRoute role="doctor"><DocDashboard /></ProtectedRoute>} />
             <Route path="/doctor/queue" element={<ProtectedRoute role="doctor"><PatientQueue /></ProtectedRoute>} />
-            <Route path="/doctor/offline-queue" element={<ProtectedRoute role="doctor"><DoctorOfflineQueue /></ProtectedRoute>} />
+            <Route path="/doctor/offline-queue" element={<Navigate to="/doctor/queue" replace />} />
             <Route path="/doctor/search" element={<ProtectedRoute role="doctor"><SearchPatient /></ProtectedRoute>} />
             <Route path="/doctor/patient/:patientId" element={<ProtectedRoute role="doctor"><PatientDetails /></ProtectedRoute>} />
-            <Route path="/doctor/consultation-details" element={<ProtectedRoute role="doctor"><ConsultationDetails /></ProtectedRoute>} />
+            <Route path="/doctor/consultation-details" element={<Navigate to="/doctor/queue" replace />} />
             <Route path="/doctor/video-consult" element={<ProtectedRoute role="doctor"><DoctorVideoConsult /></ProtectedRoute>} />
             <Route path="/doctor/voice-consult" element={<ProtectedRoute role="doctor"><DoctorVoiceConsult /></ProtectedRoute>} />
             <Route path="/doctor/ai-report" element={<ProtectedRoute role="doctor"><AIReportReview /></ProtectedRoute>} />
@@ -283,7 +281,7 @@ function App() {
 
             {/* Admin Routes */}
             <Route path="/admin-dashboard" element={<ProtectedRoute role="admin"><AdminDashboard /></ProtectedRoute>} />
-            <Route path="/admin/offline-bookings" element={<ProtectedRoute role="admin"><AdminOfflineManagement /></ProtectedRoute>} />
+            <Route path="/admin/offline-bookings" element={<Navigate to="/admin-dashboard" replace />} />
             <Route path="/admin/doctors" element={<ProtectedRoute role="admin"><ManageDoctors /></ProtectedRoute>} />
             <Route path="/admin/approvals" element={<ProtectedRoute role="admin"><DoctorApprovals /></ProtectedRoute>} />
             <Route path="/admin/doctor/:doctorId" element={<ProtectedRoute role="admin"><DoctorDetails /></ProtectedRoute>} />

@@ -6,6 +6,7 @@ import { toast } from 'react-hot-toast';
 import useStore from '../../store/useStore';
 import api from '../../utils/api';
 import { LocalNotifications } from '@capacitor/local-notifications';
+import { ensureGeneralNotificationChannel } from '../../utils/notifications';
 
 const GlobalCallListener = () => {
   const { user, theme, socket, incomingCall, setIncomingCall, initializeGlobalSocket, registerUserSockets } = useStore();
@@ -66,6 +67,8 @@ const GlobalCallListener = () => {
           vibration: true,
           sound: 'ringtone'
         });
+
+        await ensureGeneralNotificationChannel();
       } catch (err) {
         console.warn("[NATIVE_NOTIF_INIT_ERR]", err);
       }
@@ -182,8 +185,9 @@ const GlobalCallListener = () => {
     let listener = null;
     try {
       LocalNotifications.addListener('localNotificationActionPerformed', (notification) => {
-        console.log("[NATIVE_NOTIF] User tapped native call notification:", notification);
-        const data = notification.notification?.extra?.incomingCallData;
+        console.log("[NATIVE_NOTIF] User tapped native notification:", notification);
+        const extra = notification.notification?.extra || {};
+        const data = extra.incomingCallData;
         if (data) {
           stopRinging();
           const { conversationId, callType, from, name, signal, fromSocketId } = data;
@@ -196,6 +200,28 @@ const GlobalCallListener = () => {
             ? (isPatient ? '/patient/video-consult' : '/doctor/video-consult')
             : (isPatient ? '/patient/voice-consult' : '/doctor/voice-consult');
           navigate(`${path}?roomCode=${conversationId}&peerName=${name}&peerId=${from}&incoming=true`);
+          return;
+        }
+
+        const notifData = extra.notificationData;
+        if (notifData) {
+          const role = user?.role;
+          const type = notifData.type;
+          const lowerTitle = (notifData.title || '').toLowerCase();
+          if (role === 'doctor') {
+            if (type === 'neural_message' || type === 'message') navigate('/doctor/chat');
+            else if (type === 'appointment' || lowerTitle.includes('appointment') || lowerTitle.includes('token')) navigate('/doctor/queue');
+            else if (type === 'prescription') navigate('/doctor/prescriptions');
+            else navigate('/doc-dashboard');
+          } else if (role === 'admin') {
+            navigate('/admin-dashboard');
+          } else {
+            if (type === 'neural_message' || type === 'message') navigate('/patient/chat');
+            else if (type === 'prescription' || lowerTitle.includes('prescription')) navigate('/patient/prescriptions');
+            else if (type === 'appointment' || type === 'payment_verified' || lowerTitle.includes('consultation') || lowerTitle.includes('payment')) navigate('/patient/consultation-details');
+            else if (type === 'report') navigate('/patient/reports/upload');
+            else navigate('/patient/dashboard');
+          }
         }
       }).then(res => { listener = res; });
     } catch (err) {}

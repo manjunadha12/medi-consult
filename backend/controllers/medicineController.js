@@ -3,7 +3,7 @@ import Medicine from '../models/Medicine.js';
 export const addMedicine = async (req, res) => {
   try {
     const { name, dosage, time, food, days, endDate } = req.body;
-    const patientId = req.user.patientId;
+    const patientId = req.user?.patientId || req.user?.userId || req.body?.patientId || req.user?._id?.toString();
 
     if (!patientId) return res.status(401).json({ message: "Not authorized as patient" });
 
@@ -25,7 +25,18 @@ export const addMedicine = async (req, res) => {
 export const getMedicines = async (req, res) => {
   try {
     const { patientId } = req.params;
-    const medicines = await Medicine.find({ patientId, isActive: true });
+    const searchIds = [
+      patientId,
+      req.user?.patientId,
+      req.user?.userId,
+      req.user?._id?.toString()
+    ].filter(Boolean);
+
+    const medicines = await Medicine.find({
+      patientId: { $in: searchIds },
+      isActive: true
+    }).sort({ createdAt: -1 });
+
     res.json(medicines);
   } catch (error) {
     res.status(500).json({ message: error.message });

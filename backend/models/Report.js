@@ -17,6 +17,8 @@ const reportSchema = new mongoose.Schema({
 
   // Local Engine Output Fields
   engineVersion: { type: String, default: '2.0.0' },
+  documentType: { type: String },
+  isRadiographFilm: { type: Boolean, default: false },
   demographics: {
     patientName: String,
     age: Number,
@@ -39,6 +41,9 @@ const reportSchema = new mongoose.Schema({
   relationshipPatterns: [mongoose.Schema.Types.Mixed],
   healthTrends: mongoose.Schema.Types.Mixed,
   metricsSummary: mongoose.Schema.Types.Mixed,
+  textbookCitations: [mongoose.Schema.Types.Mixed],
+  matchedBooksCount: { type: Number, default: 0 },
+  totalBooksIndexed: { type: Number, default: 0 },
   verifiedByUser: { type: Boolean, default: false },
   manualOverrides: [mongoose.Schema.Types.Mixed],
   auditTrail: mongoose.Schema.Types.Mixed,

@@ -18,7 +18,12 @@ import {
   getPayments,
   overridePaymentStatus,
   getAdminComplaints,
-  updateComplaintStatus
+  updateComplaintStatus,
+  getAdminReviews,
+  updateAdminReviewStatus,
+  deleteAdminReview,
+  getSystemSettings,
+  updateSystemSettings
 } from '../controllers/adminController.js';
 import { protect } from '../middleware/auth.js';
 import { authorize } from '../middleware/roleCheck.js';
@@ -42,7 +47,12 @@ router.delete('/patient/:id', deletePatient);
 router.get('/payments', getPayments);
 router.put('/payment-override/:id', overridePaymentStatus);
 router.post('/backup', backupSystem);
+router.get('/settings', getSystemSettings);
+router.put('/settings', updateSystemSettings);
 router.get('/complaints', getAdminComplaints);
 router.put('/complaints/:id/status', updateComplaintStatus);
+router.get('/reviews', getAdminReviews);
+router.put('/reviews/:id/status', updateAdminReviewStatus);
+router.delete('/reviews/:id', deleteAdminReview);
 
 export default router;

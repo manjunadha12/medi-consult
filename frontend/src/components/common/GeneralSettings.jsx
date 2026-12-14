@@ -1,30 +1,16 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import Navbar from './Navbar';
 import {
-  Sun, Moon, Shield, Bell, Monitor, Lock, Trash2,
-  LogOut, Lightbulb, ChevronRight, Database, Users, Info, CheckCircle,
-  Settings, Download, RefreshCw, Smartphone as MobileIcon, Sparkles, Activity, Scale, ArrowUp, Cpu, Zap, Brain
+  Sun, Moon, Monitor, Info, RefreshCw, Smartphone as MobileIcon
 } from 'lucide-react';
 import useStore from '../../store/useStore';
 import { toast } from 'react-hot-toast';
-import { useNavigate } from 'react-router-dom';
-import api from '../../utils/api';
 import DeviceSessionsManager from './DeviceSessionsManager';
 
 const GeneralSettings = () => {
   const store = useStore();
-  const user = store.user;
   const theme = store.theme;
   const setTheme = store.setTheme;
-  const logout = store.logout;
-
-  const navigate = useNavigate();
-
-  const logoutAndRedirect = () => {
-    logout();
-    navigate('/');
-    toast.success("Node Deactivated: Securely Logged Out");
-  };
 
   const toggleTheme = (newTheme) => {
     setTheme(newTheme);
@@ -69,13 +55,6 @@ const GeneralSettings = () => {
                     <h1 className={`text-4xl font-black uppercase tracking-tighter ${theme === 'dark' ? 'text-white' : 'text-slate-800'}`}>System Settings</h1>
                     <p className="text-slate-500 font-bold uppercase text-[10px] tracking-[0.4em]">Configure your node parameters</p>
                  </div>
-                 <button
-                   onClick={logoutAndRedirect}
-                   className="flex items-center gap-4 px-10 py-5 bg-[#DC2626] text-white rounded-[24px] font-black text-xs uppercase tracking-[0.2em] shadow-2xl shadow-red-600/30 transition-all hover:scale-[1.02] active:scale-95 group"
-                 >
-                    <LogOut size={18} strokeWidth={3} className="group-hover:-translate-x-1 transition-transform" />
-                    Deactivate Session
-                 </button>
               </header>
 
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">

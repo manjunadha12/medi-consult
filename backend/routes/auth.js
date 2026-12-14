@@ -20,7 +20,11 @@ import {
   getActiveSessions,
   revokeSession,
   revokeAllOtherSessions,
-  logoutUser
+  logoutUser,
+  requestSessionTransfer,
+  verifySessionTransferToken,
+  resendSessionTransferOtp,
+  confirmSessionTransfer
 } from '../controllers/authController.js';
 import { protect } from '../middleware/auth.js';
 import upload from '../middleware/upload.js';
@@ -56,5 +60,11 @@ router.put('/change-password', protect, changePassword);
 router.get('/sessions', protect, getActiveSessions);
 router.delete('/sessions/:sessionId', protect, revokeSession);
 router.delete('/sessions', protect, revokeAllOtherSessions);
+
+// Single Active Session Transfer & Remote Logout
+router.post('/session-transfer/request', authLimiter, requestSessionTransfer);
+router.get('/session-transfer/verify-token', verifySessionTransferToken);
+router.post('/session-transfer/resend-otp', authLimiter, resendSessionTransferOtp);
+router.post('/session-transfer/confirm', authLimiter, confirmSessionTransfer);
 
 export default router;

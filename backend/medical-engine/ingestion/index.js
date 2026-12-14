@@ -84,7 +84,18 @@ export async function ingestDocument(filePath, passedFileName = '') {
     ocrLower.includes('lipid profile') ||
     ocrLower.includes('liver function') ||
     ocrLower.includes('kidney function') ||
-    ocrLower.includes('thyroid');
+    ocrLower.includes('thyroid') ||
+    ocrLower.includes('dental') ||
+    ocrLower.includes('oral health') ||
+    ocrLower.includes('gingivitis') ||
+    ocrLower.includes('caries') ||
+    ocrLower.includes('hygiene advice') ||
+    ocrLower.includes('prescription') ||
+    ocrLower.includes('check-up') ||
+    ocrLower.includes('checkup') ||
+    ocrLower.includes('echocardiogram') ||
+    ocrLower.includes('ultrasound') ||
+    ocrLower.includes('tympanometry');
 
   const hasRadiographOcrText = !isLabPaperText && (
     ocrLower.includes('plain radiograph') ||

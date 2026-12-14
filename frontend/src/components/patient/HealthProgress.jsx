@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useNavigate, useLocation } from 'react-router-dom';
 import Sidebar from '../common/Sidebar';
 import Navbar from '../common/Navbar';
+import ClinicalDatePicker from '../common/ClinicalDatePicker';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area } from 'recharts';
 import {
   Activity, Thermometer, Droplets, Heart, Plus, Brain,
@@ -67,11 +68,13 @@ const HealthProgress = () => {
 
   const [newLog, setNewLog] = useState(getInitialLogState());
 
+  const patientKey = user?.patientId || user?.userId || user?._id;
+
   useEffect(() => {
-    if (user?.userId) {
+    if (patientKey) {
       fetchLogs();
     }
-  }, [range, user?.userId]);
+  }, [range, patientKey]);
 
   const evaluateBaselineFromLogs = (logsList = []) => {
     if (!logsList || logsList.length === 0) return null;
@@ -124,10 +127,10 @@ const HealthProgress = () => {
   };
 
   const fetchHealthAnalysis = async () => {
-    if (!user?.userId) return;
+    if (!patientKey) return;
     try {
       const { data } = await api.post('/health/analyze', {
-        patientId: user.userId,
+        patientId: (user.patientId || user.userId || user._id),
         range: range === 'all' ? 'month' : range
       });
       if (data && data.success) {
@@ -139,10 +142,10 @@ const HealthProgress = () => {
   };
 
   const fetchLogs = async () => {
-    if (!user?.userId) return;
+    if (!patientKey) return;
     setLoading(true);
     try {
-      const { data } = await api.get(`/health/logs/${user.userId}?range=${range}`);
+      const { data } = await api.get(`/health/logs/${(user.patientId || user.userId || user._id)}?range=${range}`);
       const logsArray = data.logs || [];
       const formatted = Array.isArray(logsArray) ? logsArray.map(l => {
         const d = new Date(l.date);
@@ -205,7 +208,7 @@ const HealthProgress = () => {
     }
 
     try {
-      await api.post('/health/logs', { ...newLog, patientId: user.userId });
+      await api.post('/health/logs', { ...newLog, patientId: (user.patientId || user.userId || user._id) });
       toast.success("Health data synchronized!");
       setShowAddLog(false);
       setNewLog(getInitialLogState());
@@ -220,7 +223,7 @@ const HealthProgress = () => {
     setAnalyzing(true);
     try {
       const { data } = await api.post('/health/analyze', {
-        patientId: user.userId,
+        patientId: (user.patientId || user.userId || user._id),
         range: range === 'all' ? 'month' : range // Local engine optimized for week/month
       });
 
@@ -238,7 +241,7 @@ const HealthProgress = () => {
     if (!user?.userId) return toast.error("User node not found");
     setClearing(true);
     try {
-      const { data } = await api.delete(`/health/logs/${user.userId}?range=${purgeRange}`);
+      const { data } = await api.delete(`/health/logs/${(user.patientId || user.userId || user._id)}?range=${purgeRange}`);
       toast.success(data?.message || "Records cleared successfully");
       setShowPurgeModal(false);
       fetchLogs();
@@ -692,12 +695,11 @@ const HealthProgress = () => {
                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div className="space-y-1.5">
                     <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Archive Date</label>
-                    <input
-                      type="date"
+                    <ClinicalDatePicker
                       required
                       max={new Date().toISOString().split('T')[0]}
                       value={newLog.date}
-                      onChange={(e) => setNewLog({ ...newLog, date: e.target.value })}
+                      onChange={(val) => setNewLog({ ...newLog, date: val })}
                       className={`w-full p-3.5 border rounded-2xl font-bold text-xs outline-none transition-all ${
                         theme === 'dark' ? 'bg-zinc-900 border-white/10 text-white focus:border-blue-500' : 'bg-slate-50 border-slate-200 text-slate-800 focus:border-blue-500'
                       }`}

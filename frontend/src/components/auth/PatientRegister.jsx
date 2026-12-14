@@ -7,9 +7,9 @@ import {
   CheckCircle2, RotateCcw, AlertTriangle, Sparkles, Shield, Activity,
   Globe, Headphones, UserPlus, Lock, Plus, Users, Home, Briefcase, Heart
 } from 'lucide-react';
-import { signInWithPopup } from 'firebase/auth';
-import { auth, googleProvider } from '../../utils/firebase';
+import { signInWithGoogleUnified } from '../../utils/googleAuthClient';
 import logoImg from '../../logo.png';
+import ClinicalDatePicker from '../common/ClinicalDatePicker';
 import useStore from '../../store/useStore';
 
 const PatientRegister = () => {
@@ -267,21 +267,11 @@ const PatientRegister = () => {
   const handleGoogleLogin = async () => {
     setLoading(true);
     try {
-      const isNative = window.location.origin.startsWith('capacitor:') || (window.location.origin.includes('://localhost') && !window.location.port);
-      if (isNative) {
-        setLoading(false);
-        toast("Google restricts sign-in inside mobile WebViews for security. Please sign in using your Email & Password below.", {
-          icon: '🔒',
-          duration: 7000
-        });
-        return;
-      }
-
-      const result = await signInWithPopup(auth, googleProvider);
-      const idToken = await result.user.getIdToken();
+      const creds = await signInWithGoogleUnified();
 
       const { data } = await api.post('/auth/google', {
-        idToken,
+        idToken: creds.idToken,
+        accessToken: creds.accessToken,
         role: 'patient'
       });
 
@@ -298,10 +288,8 @@ const PatientRegister = () => {
       navigate(data.redirectTo);
     } catch (error) {
       console.error(error);
-      if (error.code === 'auth/popup-closed-by-user' || error.code === 'auth/cancelled-popup-request') {
+      if (error.code === 'auth/popup-closed-by-user' || error.code === 'auth/cancelled-popup-request' || String(error?.message || '').includes('12501')) {
         toast.error('Google Sign-In cancelled');
-      } else if (error.code === 'auth/unauthorized-domain') {
-        toast.error(`Domain "${window.location.hostname}" is not authorized. Please access via http://localhost:5173 or add "${window.location.hostname}" to Firebase Console -> Authentication -> Settings -> Authorized Domains.`, { duration: 7000 });
       } else {
         toast.error(error.response?.data?.message || error.message || 'Google Authentication failed');
       }
@@ -388,18 +376,14 @@ const PatientRegister = () => {
                       <div className="grid grid-cols-2 gap-4 text-left">
                          <div className="space-y-1">
                             <label className="text-[8px] font-black text-zinc-400 uppercase tracking-widest ml-1">Date of Birth *</label>
-                            <div className="relative group text-left">
-                               <Calendar className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-500 w-4 h-4 group-focus-within:text-blue-500 transition-colors" />
-                               <input
-                                  name="dob"
-                                  type="date"
-                                  max={new Date().toISOString().split('T')[0]}
-                                  value={formData.dob}
-                                  onChange={handleDobChange}
-                                  className="w-full pl-11 pr-4 py-3 bg-white/5 border border-white/10 rounded-[20px] outline-none focus:border-blue-500 text-white font-bold text-sm"
-                                  required
-                               />
-                            </div>
+                            <ClinicalDatePicker
+                              value={formData.dob}
+                              max={new Date().toISOString().split('T')[0]}
+                              onChange={(val) => handleDobChange({ target: { value: val } })}
+                              required
+                              themeOverride="dark"
+                              className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-[20px] outline-none focus:border-blue-500 text-white font-bold text-sm"
+                            />
                          </div>
                          <div className="space-y-1">
                             <label className="text-[8px] font-black text-zinc-400 uppercase tracking-widest ml-1">Age (Auto)</label>

@@ -7,6 +7,10 @@
 		"hostname": "localhost",
 		"cleartext": true,
 		"allowNavigation": [
+			"10.233.229.15",
+			"172.25.90.214",
+			"192.168.1.11",
+			"192.168.1.13",
 			"172.20.10.7",
 			"10.100.47.15",
 			"192.168.1.7",
@@ -34,6 +38,15 @@
 		]
 	},
 	"plugins": {
+		"GoogleAuth": {
+			"scopes": [
+				"profile",
+				"email"
+			],
+			"serverClientId": "278306945289-r9lhjks5u61i6706vf4lgv7vq7mvl923.apps.googleusercontent.com",
+			"clientId": "278306945289-r9lhjks5u61i6706vf4lgv7vq7mvl923.apps.googleusercontent.com",
+			"forceCodeForRefreshToken": true
+		},
 		"SplashScreen": {
 			"launchShowDuration": 3000,
 			"launchAutoHide": true,

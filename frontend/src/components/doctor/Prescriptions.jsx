@@ -1,15 +1,16 @@
 import React, { useState, useEffect } from 'react';
 import Navbar from '../common/Navbar';
+import MedicineAssistantModal from '../common/MedicineAssistantModal';
 import api from '../../utils/api';
 import { toast } from 'react-hot-toast';
 import { 
-  FileText, Calendar, User, Activity, Download, Printer, 
+  FileText, Calendar, User, Activity, Download, Printer, Pill,
   Search as SearchIcon, ShieldCheck as ShieldCheckIcon, CheckCircle, Info, ChevronRight, X, Trash2, Loader2
 } from 'lucide-react';
 import useStore from '../../store/useStore';
 
 const Prescriptions = () => {
-  const { theme } = useStore();
+  const { user, theme } = useStore();
   const [prescriptions, setPrescriptions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [deletingId, setDeletingId] = useState(null);
@@ -17,6 +18,7 @@ const Prescriptions = () => {
   
   // Modal State
   const [selectedPrescription, setSelectedPrescription] = useState(null);
+  const [assistantMedicine, setAssistantMedicine] = useState(null);
 
   useEffect(() => {
     fetchPrescriptions();
@@ -205,12 +207,26 @@ const Prescriptions = () => {
                       <p className="text-[9px] font-black text-blue-500 uppercase tracking-widest mt-0.5">Patient ID: {p.patientId}</p>
                     </div>
 
-                    <div className="space-y-2 pt-2">
-                      <p className="text-[10px] font-bold text-zinc-500 flex justify-between">
-                        <span>Medicines:</span>
-                        <span className="text-zinc-300 font-black truncate max-w-[200px]">{p.medicines.map(m => m.name).join(', ')}</span>
-                      </p>
-                      <p className="text-[10px] font-bold text-zinc-500 flex justify-between">
+                    <div className="space-y-3 pt-2">
+                      <div>
+                        <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-wider mb-2">
+                          Prescribed Tablets (Click for Medicine Assistant):
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {(p.medicines || []).map((med, mIdx) => (
+                            <button
+                              key={mIdx}
+                              type="button"
+                              onClick={() => setAssistantMedicine(med)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600/15 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-500/25 text-[10px] font-black uppercase tracking-wider transition-all active:scale-95"
+                            >
+                              <Pill size={11} />
+                              <span>{med.name}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <p className="text-[10px] font-bold text-zinc-500 flex justify-between pt-1">
                         <span>Doctor Reg:</span>
                         <span className="text-zinc-300 font-black">{p.doctorRegNo || 'REG89721'}</span>
                       </p>
@@ -320,7 +336,16 @@ const Prescriptions = () => {
                       {selectedPrescription.medicines.map((med, idx) => (
                         <tr key={idx}>
                           <td className="py-3">
-                            <p className="font-extrabold text-blue-600 uppercase">{med.name}</p>
+                            <button
+                              type="button"
+                              onClick={() => setAssistantMedicine(med)}
+                              className="font-extrabold text-blue-600 hover:text-blue-700 hover:underline uppercase inline-flex items-center gap-1.5 text-left transition-colors"
+                              title="Click to open Medicine Assistant details popup"
+                            >
+                              <Pill size={12} className="shrink-0" />
+                              <span>{med.name}</span>
+                              <Info size={11} className="opacity-70 shrink-0" />
+                            </button>
                             {med.genericName && <p className="text-[8px] text-gray-400 font-normal italic mt-0.5">({med.genericName})</p>}
                             {med.specialInstructions && <p className="text-[8px] text-red-500 font-bold mt-1">* {med.specialInstructions}</p>}
                           </td>
@@ -351,6 +376,12 @@ const Prescriptions = () => {
           </div>
         </div>
       )}
+
+      <MedicineAssistantModal
+        isOpen={Boolean(assistantMedicine)}
+        onClose={() => setAssistantMedicine(null)}
+        prescribedMed={assistantMedicine}
+      />
 
     </div>
   );

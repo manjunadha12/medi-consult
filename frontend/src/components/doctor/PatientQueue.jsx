@@ -1,19 +1,65 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Navbar from '../common/Navbar';
+import ClinicalDatePicker from '../common/ClinicalDatePicker';
 import api from '../../utils/api';
 import {
   Clock, User as UserIcon, AlertCircle, CheckCircle,
-  ExternalLink, Search as SearchIcon, Filter, History as HistoryIcon, Video, MessageCircle, Settings, Shield, X, Save, Edit3, Building, Building2, Stethoscope, Calendar, Loader2
+  ExternalLink, Search as SearchIcon, Filter, History as HistoryIcon, Video, MessageCircle, Settings, Shield, X, Save, Edit3, Building, Building2, Stethoscope, Calendar, Loader2,
+  CalendarDays, RotateCcw, CheckCircle2, ChevronRight, Sparkles
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
+
+// Date Formatting & Verification Helpers
+const toDateStr = (val) => {
+  if (!val) return '';
+  const d = new Date(val);
+  if (isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+const getTodayStr = () => toDateStr(new Date());
+
+const isTodayDate = (val) => {
+  return toDateStr(val) === getTodayStr();
+};
+
+const isPastDate = (val) => {
+  const dStr = toDateStr(val);
+  const todayStr = getTodayStr();
+  return Boolean(dStr && dStr < todayStr);
+};
+
+const formatDisplayDate = (val) => {
+  if (!val) return '';
+  const d = new Date(val);
+  if (isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-US', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric'
+  });
+};
+
+const formatToken = (val) => {
+  if (val === undefined || val === null || val === '') return '001';
+  const num = parseInt(val, 10);
+  if (isNaN(num)) return String(val).padStart(3, '0');
+  return String(num).padStart(3, '0');
+};
 
 const PatientQueue = () => {
   const navigate = useNavigate();
   const [queue, setQueue] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [view, setView] = useState('active'); // 'active' or 'history'
-  const [typeFilter, setTypeFilter] = useState('ALL'); // 'ALL', 'OFFLINE', 'ONLINE'
+  
+  // Daily Reset & Date Filter States: 'today' (Default Daily Reset), 'past', 'calendar', 'all'
+  const [tab, setTab] = useState('today');
+  const [selectedDate, setSelectedDate] = useState(getTodayStr());
   const [searchQuery, setSearchQuery] = useState('');
 
   // Meeting Setup States
@@ -50,21 +96,46 @@ const PatientQueue = () => {
 
   const filteredQueue = queue.filter(p => {
     if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
+    const q = searchQuery.toLowerCase().trim();
+    const tokenStr = formatToken(p.tokenNumber);
+    const rawToken = (p.tokenNumber || '').toString();
+    const dateFormatted = formatDisplayDate(p.date || p.createdAt).toLowerCase();
     return (p.patientName || '').toLowerCase().includes(q) ||
            (p.patientId || '').toLowerCase().includes(q) ||
-           (p.tokenNumber || '').toString().includes(q);
+           tokenStr.includes(q) ||
+           rawToken.includes(q) ||
+           dateFormatted.includes(q) ||
+           (p.problemDescription || '').toLowerCase().includes(q);
   });
 
-  const displayData = view === 'active'
-    ? filteredQueue.filter(p => {
-        const s = (p.status || '').toLowerCase();
-        return s === 'live' || s === 'pending' || s === 'accepted' || s === 'booked' || s === 'checked in' || s === 'waiting' || s === 'consultation started';
-      })
-    : filteredQueue.filter(p => {
-        const s = (p.status || '').toLowerCase();
-        return s === 'completed' || s === 'cancelled' || s === 'rejected' || s === 'finished';
-      });
+  // 1. Today's active queue (Daily Reset: Yesterday's OP is excluded!)
+  const todayTokens = filteredQueue.filter(p => {
+    const d = p.date || p.createdAt;
+    const s = (p.status || '').toLowerCase();
+    const isFinished = s === 'completed' || s === 'cancelled' || s === 'rejected' || s === 'finished';
+    return isTodayDate(d) && !isFinished;
+  });
+
+  // 2. Past buffer (Yesterday and earlier OP, plus completed consultations)
+  const pastTokens = filteredQueue.filter(p => {
+    const d = p.date || p.createdAt;
+    const s = (p.status || '').toLowerCase();
+    const isFinished = s === 'completed' || s === 'cancelled' || s === 'rejected' || s === 'finished';
+    return isPastDate(d) || isFinished;
+  });
+
+  // 3. Calendar specific date filter
+  const calendarTokens = filteredQueue.filter(p => {
+    const d = p.date || p.createdAt;
+    return toDateStr(d) === selectedDate;
+  });
+
+  // Active display dataset based on selected filter
+  const displayData = 
+    tab === 'today' ? todayTokens :
+    tab === 'past' ? pastTokens :
+    tab === 'calendar' ? calendarTokens :
+    filteredQueue;
 
   const handleAttend = (p) => {
     if (p.status === 'Pending') {
@@ -125,28 +196,120 @@ const PatientQueue = () => {
         <Navbar />
         
         <main className="p-8 lg:p-10 overflow-y-auto custom-scrollbar relative z-10">
-          <header className="mb-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+          <header className="mb-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
             <div>
-              <h1 className="text-3xl font-black text-white uppercase tracking-tight">Clinical OP Queue</h1>
-              <p className="text-zinc-500 uppercase text-[10px] font-black tracking-widest mt-1">Live Diagnostic Loop Monitor • Online Video Consultations</p>
+              <div className="flex items-center gap-2.5 mb-1">
+                <h1 className="text-3xl font-black text-white uppercase tracking-tight">Clinical OP Queue</h1>
+                <span className="px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-blue-500/10 text-blue-400 border border-blue-500/20">
+                  Daily Reset
+                </span>
+              </div>
+              <p className="text-zinc-500 uppercase text-[10px] font-black tracking-widest">
+                Daily Reset Active • Only Today's OP Shown in Live Queue • Yesterday's OP in Past Buffer
+              </p>
             </div>
 
-            {/* Filter Tabs */}
-            <div className="flex bg-white/5 p-1.5 rounded-2xl border border-white/5 gap-1.5 flex-wrap">
-              <button
-                onClick={() => setView('active')}
-                className={`px-6 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all ${view === 'active' ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/20' : 'text-zinc-500 hover:text-zinc-300'}`}
-              >
-                Active Online OP
-              </button>
-              <button
-                onClick={() => setView('history')}
-                className={`px-6 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all ${view === 'history' ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/20' : 'text-zinc-500 hover:text-zinc-300'}`}
-              >
-                Past Buffer
-              </button>
+            {/* Filter Tabs & Calendar Filter Controls */}
+            <div className="flex items-center gap-3 flex-wrap">
+              {/* Quick Filter Tabs */}
+              <div className="flex bg-white/5 p-1.5 rounded-2xl border border-white/5 gap-1.5 flex-wrap">
+                <button
+                  onClick={() => setTab('today')}
+                  className={`px-5 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all flex items-center gap-1.5 ${
+                    tab === 'today'
+                      ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/20'
+                      : 'text-zinc-500 hover:text-zinc-300'
+                  }`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${tab === 'today' ? 'bg-white animate-pulse' : 'bg-emerald-400'}`}></span>
+                  Today's OP ({todayTokens.length})
+                </button>
+                <button
+                  onClick={() => setTab('past')}
+                  className={`px-5 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all flex items-center gap-1.5 ${
+                    tab === 'past'
+                      ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/20'
+                      : 'text-zinc-500 hover:text-zinc-300'
+                  }`}
+                >
+                  <HistoryIcon size={12} />
+                  Past OP ({pastTokens.length})
+                </button>
+                <button
+                  onClick={() => setTab('all')}
+                  className={`px-4 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all ${
+                    tab === 'all'
+                      ? 'bg-blue-600 text-white shadow-lg shadow-blue-500/20'
+                      : 'text-zinc-500 hover:text-zinc-300'
+                  }`}
+                >
+                  All ({filteredQueue.length})
+                </button>
+              </div>
+
+              {/* Interactive Calendar Date Picker */}
+              <div className={`flex items-center gap-2 px-3.5 py-2 rounded-2xl border transition-all ${
+                tab === 'calendar' ? 'bg-blue-600/15 border-blue-500/40 text-blue-300 shadow-lg shadow-blue-500/10' : 'bg-white/5 border-white/10 text-zinc-400 hover:border-white/20'
+              }`}>
+                <Calendar size={15} className="text-blue-400 shrink-0" />
+                <span className="text-[10px] font-black uppercase tracking-wider hidden sm:inline text-zinc-400">Date:</span>
+                <ClinicalDatePicker
+                  compact
+                  align="right"
+                  value={selectedDate}
+                  onChange={(val) => {
+                    if (!val) {
+                      setTab('today');
+                      setSelectedDate(getTodayStr());
+                    } else {
+                      setSelectedDate(val);
+                      setTab('calendar');
+                    }
+                  }}
+                />
+                {tab === 'calendar' && (
+                  <button
+                    onClick={() => {
+                      setTab('today');
+                      setSelectedDate(getTodayStr());
+                    }}
+                    className="p-1 hover:bg-white/10 rounded-lg text-amber-400 transition-colors ml-1"
+                    title="Reset to Today"
+                  >
+                    <RotateCcw size={12} />
+                  </button>
+                )}
+              </div>
             </div>
           </header>
+
+          {/* Dynamic Filter Status Banner */}
+          <div className="mb-6 p-4 rounded-2xl bg-white/5 border border-white/5 flex items-center justify-between flex-wrap gap-3">
+            <div className="flex items-center gap-3">
+              <div className={`w-2.5 h-2.5 rounded-full ${
+                tab === 'today' ? 'bg-emerald-400 animate-pulse shadow-[0_0_8px_#10b981]' :
+                tab === 'past' ? 'bg-amber-400' :
+                'bg-blue-400'
+              }`}></div>
+              <div>
+                <p className="text-xs font-black text-white uppercase tracking-tight">
+                  {tab === 'today' && `Today's Active OP Queue (${formatDisplayDate(new Date())})`}
+                  {tab === 'past' && "Past OP Archive (Yesterday & Previous Days)"}
+                  {tab === 'calendar' && `Filtered Date: ${formatDisplayDate(selectedDate)}`}
+                  {tab === 'all' && "Complete Consultation Records"}
+                </p>
+                <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest mt-0.5">
+                  {tab === 'today' && "Showing only patients scheduled for today. Unattended or completed tokens from yesterday roll over to Past."}
+                  {tab === 'past' && "Archived records of previous days' OP tokens and completed appointments."}
+                  {tab === 'calendar' && `Displaying all OP tokens scheduled for ${selectedDate}.`}
+                  {tab === 'all' && "Displaying all OP tokens across all dates."}
+                </p>
+              </div>
+            </div>
+            <span className="text-[10px] font-black uppercase tracking-widest text-zinc-400 bg-black/40 px-3 py-1.5 rounded-xl border border-white/5">
+              {displayData.length} Token(s) Listed
+            </span>
+          </div>
 
           <div className="bg-zinc-950/80 rounded-[48px] border border-blue-500/20 shadow-2xl overflow-hidden noise-overlay">
             <div className="p-8 bg-white/5 border-b border-white/5 flex flex-col md:flex-row gap-6 items-center">
@@ -166,27 +329,58 @@ const PatientQueue = () => {
               <table className="w-full text-left">
                 <thead className="text-[10px] font-black text-zinc-500 uppercase tracking-[0.3em] bg-white/5">
                   <tr>
-                    <th className="px-10 py-6">Node Token</th>
-                    <th className="px-10 py-6">Biological Profile</th>
-                    <th className="px-10 py-6">Consultation Mode</th>
-                    <th className="px-10 py-6">Diagnostic Case</th>
-                    <th className="px-10 py-6">System Status</th>
-                    <th className="px-10 py-6 text-right">Actions</th>
+                    <th className="px-8 py-6">Node Token</th>
+                    <th className="px-8 py-6">Date</th>
+                    <th className="px-8 py-6">Biological Profile</th>
+                    <th className="px-8 py-6">Consultation Mode</th>
+                    <th className="px-8 py-6">Diagnostic Case</th>
+                    <th className="px-8 py-6">System Status</th>
+                    <th className="px-8 py-6 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/5">
                   {displayData.length > 0 ? displayData.map((p, i) => {
                     return (
                       <tr key={i} className={`hover:bg-white/5 transition-all ${p.isEmergency ? 'bg-red-500/5' : ''}`}>
-                        <td className="px-10 py-8">
+                        <td className="px-8 py-8">
                           <div className={`w-16 h-16 rounded-[24px] flex flex-col items-center justify-center border-2 ${
                             p.isEmergency ? 'bg-red-500/10 border-red-500/20 text-red-400 animate-pulse' : 'bg-blue-500/10 border-blue-500/20 text-blue-400'
                           }`}>
                             <span className="text-[8px] font-black uppercase opacity-60">Token</span>
-                            <span className="text-2xl font-black">#{p.tokenNumber}</span>
+                            <span className="text-xl sm:text-2xl font-black font-mono tracking-tight">#{formatToken(p.tokenNumber)}</span>
                           </div>
                         </td>
-                        <td className="px-10 py-8">
+                        <td className="px-8 py-8 whitespace-nowrap">
+                          <div className="flex flex-col gap-1.5">
+                            <div className="flex items-center gap-2">
+                              <Calendar size={13} className="text-blue-400 shrink-0" />
+                              <span className="text-xs font-black text-white tracking-wide">
+                                {formatDisplayDate(p.date || p.createdAt)}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              {p.time && (
+                                <span className="text-[10px] font-bold text-zinc-400 flex items-center gap-1">
+                                  <Clock size={10} className="text-zinc-500" /> {p.time}
+                                </span>
+                              )}
+                              {isTodayDate(p.date || p.createdAt) ? (
+                                <span className="px-2 py-0.5 rounded-full text-[8px] font-black uppercase tracking-wider bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 inline-flex items-center gap-1">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> Today
+                                </span>
+                              ) : isPastDate(p.date || p.createdAt) ? (
+                                <span className="px-2 py-0.5 rounded-full text-[8px] font-black uppercase tracking-wider bg-amber-500/10 text-amber-400 border border-amber-500/20 inline-flex items-center gap-1">
+                                  <HistoryIcon size={9} /> Past
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-full text-[8px] font-black uppercase tracking-wider bg-blue-500/10 text-blue-400 border border-blue-500/20 inline-flex items-center gap-1">
+                                  Upcoming
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-8 py-8">
                           <div className="flex items-center gap-4">
                             <div className="w-12 h-12 bg-white/5 rounded-2xl flex items-center justify-center text-zinc-400 font-black text-lg border border-white/10 shadow-inner">
                               {p.patientName?.charAt(0) || 'P'}
@@ -197,22 +391,24 @@ const PatientQueue = () => {
                             </div>
                           </div>
                         </td>
-                        <td className="px-10 py-8">
+                        <td className="px-8 py-8">
                           <span className="px-3.5 py-1.5 rounded-full text-[9px] font-black uppercase tracking-widest border bg-blue-500/10 text-blue-400 border-blue-500/20 inline-flex items-center gap-1.5">
-                            <Video size={12} /> Online Video OP
+                            <Video size={12} /> {p.consultationType || 'Online Video OP'}
                           </span>
                         </td>
-                        <td className="px-10 py-8">
-                          <p className="text-xs font-bold text-zinc-400 uppercase tracking-tight truncate max-w-[180px]">{p.problemDescription}</p>
-                          <p className="text-[9px] font-black text-zinc-550 uppercase mt-2 flex items-center gap-1.5"><Clock size={10}/> Entry: {p.time}</p>
+                        <td className="px-8 py-8">
+                          <p className="text-xs font-bold text-zinc-300 uppercase tracking-tight truncate max-w-[180px]" title={p.problemDescription}>{p.problemDescription}</p>
+                          <p className="text-[9px] font-black text-zinc-500 uppercase tracking-widest mt-1">
+                            Ref: {p.appointmentId ? p.appointmentId.slice(-6) : 'ONLINE'}
+                          </p>
                         </td>
-                        <td className="px-10 py-8">
+                        <td className="px-8 py-8">
                           <span className="flex items-center gap-2 text-[10px] font-black text-zinc-400 uppercase tracking-widest">
                             <div className={`w-2 h-2 rounded-full ${p.status === 'Pending' || p.status === 'Booked' ? 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.5)]' : 'bg-emerald-400'}`}></div>
                             {p.status}
                           </span>
                         </td>
-                        <td className="px-10 py-8 text-right">
+                        <td className="px-8 py-8 text-right">
                           <div className="flex justify-end gap-3">
                             {p.status === 'Pending' ? (
                               <button
@@ -258,10 +454,30 @@ const PatientQueue = () => {
                     );
                   }) : (
                     <tr>
-                      <td colSpan="6" className="px-10 py-32 text-center">
-                         <div className="flex flex-col items-center opacity-30">
-                            <Clock size={64} className="mb-4" />
-                            <p className="text-[10px] font-black uppercase tracking-[0.4em]">Neural Queue Empty</p>
+                      <td colSpan="7" className="px-10 py-28 text-center">
+                         <div className="flex flex-col items-center justify-center max-w-sm mx-auto">
+                            <div className="w-16 h-16 rounded-3xl bg-white/5 border border-white/10 flex items-center justify-center text-zinc-500 mb-4 shadow-inner">
+                              {tab === 'today' ? <CalendarDays size={32} className="text-blue-400" /> : <Clock size={32} />}
+                            </div>
+                            <p className="text-sm font-black text-white uppercase tracking-wider">
+                              {tab === 'today' && "Today's Clinical Queue is Clear"}
+                              {tab === 'past' && "No Past OP Records Found"}
+                              {tab === 'calendar' && `No Tokens on ${selectedDate}`}
+                              {tab === 'all' && "No Consultations in Queue"}
+                            </p>
+                            <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest mt-1">
+                              {tab === 'today'
+                                ? "Daily reset active. Yesterday's appointments are archived in the Past OP tab."
+                                : "Try choosing another date or clearing your search filter."}
+                            </p>
+                            {tab !== 'today' && (
+                              <button
+                                onClick={() => { setTab('today'); setSelectedDate(getTodayStr()); }}
+                                className="mt-4 px-4 py-2 bg-blue-600/20 text-blue-400 border border-blue-500/30 rounded-xl text-[10px] font-black uppercase tracking-wider hover:bg-blue-600 hover:text-white transition-all flex items-center gap-1.5"
+                              >
+                                <RotateCcw size={12} /> View Today's Queue
+                              </button>
+                            )}
                          </div>
                       </td>
                     </tr>

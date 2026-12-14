@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Bell, Search as SearchIcon, MoreVertical, Settings, LogOut, ShieldAlert, Sparkles, Pill, CheckCircle, Trash2, X, Loader2, User as UserIcon, ChevronRight, Menu, Star } from 'lucide-react';
+import { Bell, Search as SearchIcon, MoreVertical, Settings, LogOut, ShieldAlert, Sparkles, Pill, CheckCircle, Trash2, X, Loader2, User as UserIcon, ChevronRight, Menu, Star, MessageSquare, Calendar, FileText, CreditCard } from 'lucide-react';
 import useStore from '../../store/useStore';
 import { toast } from 'react-hot-toast';
 import logoImg from '../../logo.png';
@@ -8,7 +8,7 @@ import api, { BACKEND_URL } from '../../utils/api';
 import { fullMedicinesDataset } from '../../utils/medicinesData';
 
 const Navbar = () => {
-  const { user, theme, notifications, logout, clearNotification, clearAllNotifications, showNeuralDock, showSidebar, sidebarExpanded, setSidebarExpanded } = useStore();
+  const { user, theme, notifications, logout, fetchNotifications, markNotificationRead, markAllNotificationsRead, clearNotification, clearAllNotifications, showNeuralDock, showSidebar, sidebarExpanded, setSidebarExpanded } = useStore();
   const navigate = useNavigate();
   const location = useLocation();
   const [showMenu, setShowMenu] = useState(false);
@@ -110,6 +110,12 @@ const Navbar = () => {
   }, [searchQuery, user]);
 
   useEffect(() => {
+    if (user) {
+      fetchNotifications();
+    }
+  }, [user?._id, user?.userId]);
+
+  useEffect(() => {
     const handleClickOutside = (event) => {
       if (menuRef.current && !menuRef.current.contains(event.target)) {
         setShowMenu(false);
@@ -139,15 +145,66 @@ const Navbar = () => {
 
   const getNotificationStyles = (type) => {
     switch (type) {
-      case 'info':
-        return { Icon: Sparkles, color: 'text-blue-400' };
+      case 'appointment':
+        return { Icon: Calendar, color: 'text-blue-400' };
+      case 'prescription':
       case 'reminder':
         return { Icon: Pill, color: 'text-orange-400' };
+      case 'neural_message':
+      case 'message':
+        return { Icon: MessageSquare, color: 'text-cyan-400' };
+      case 'payment_verified':
+        return { Icon: CreditCard, color: 'text-emerald-400' };
+      case 'report':
+        return { Icon: FileText, color: 'text-purple-400' };
+      case 'info':
+        return { Icon: Sparkles, color: 'text-blue-400' };
       case 'sync':
+      case 'system':
       default:
         return { Icon: CheckCircle, color: 'text-emerald-400' };
     }
   };
+
+  const formatNotifTime = (dateValue, fallback) => {
+    if (!dateValue) return fallback || 'Just now';
+    const diffMs = Date.now() - new Date(dateValue).getTime();
+    const mins = Math.floor(diffMs / 60000);
+    if (mins < 1) return 'Just now';
+    if (mins < 60) return `${mins}m ago`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `${hrs}h ago`;
+    return `${Math.floor(hrs / 24)}d ago`;
+  };
+
+  const handleNotificationClick = (n) => {
+    const notifId = n._id || n.id;
+    if (notifId && !n.isRead) {
+      markNotificationRead(notifId);
+    }
+    setShowNotifications(false);
+
+    const role = user?.role;
+    const type = n.type;
+    const lowerTitle = (n.title || '').toLowerCase();
+
+    if (role === 'doctor') {
+      if (type === 'neural_message' || type === 'message') navigate('/doctor/chat');
+      else if (type === 'appointment' || lowerTitle.includes('appointment') || lowerTitle.includes('token')) navigate('/doctor/queue');
+      else if (type === 'prescription') navigate('/doctor/prescriptions');
+      else navigate('/doc-dashboard');
+    } else if (role === 'admin') {
+      navigate('/admin-dashboard');
+    } else {
+      if (type === 'neural_message' || type === 'message') navigate('/patient/chat');
+      else if (type === 'prescription' || lowerTitle.includes('prescription')) navigate('/patient/prescriptions');
+      else if (type === 'appointment' || type === 'payment_verified' || lowerTitle.includes('consultation') || lowerTitle.includes('payment')) navigate('/patient/consultation-details');
+      else if (type === 'report') navigate('/patient/reports/upload');
+      else navigate('/patient/dashboard');
+    }
+  };
+
+  const unreadCount = (notifications || []).filter(n => !n.isRead).length;
 
   return (
     <nav className={`h-16 sm:h-20 backdrop-blur-3xl border-b px-4 sm:px-8 flex items-center justify-between sticky top-0 z-[100] transition-all duration-500 ${
@@ -243,8 +300,10 @@ const Navbar = () => {
         <div className="relative" ref={notificationsRef}>
           <button
             onClick={() => {
-              setShowNotifications(!showNotifications);
+              const nextOpen = !showNotifications;
+              setShowNotifications(nextOpen);
               setShowMenu(false);
+              if (nextOpen) fetchNotifications();
             }}
             className={`relative p-2.5 sm:p-3.5 rounded-xl sm:rounded-2xl transition-all group border ${
               theme === 'dark'
@@ -253,32 +312,90 @@ const Navbar = () => {
             }`}
           >
             <Bell className="w-4 h-4 sm:w-5 sm:h-5" />
-            {notifications && notifications.length > 0 && (
-              <span className="absolute top-2 right-2 w-1.5 h-1.5 bg-blue-500 rounded-full animate-pulse"></span>
-            )}
+            {unreadCount > 0 ? (
+              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 bg-blue-600 text-white text-[9px] font-black rounded-full flex items-center justify-center shadow-lg shadow-blue-500/40">
+                {unreadCount > 99 ? '99+' : unreadCount}
+              </span>
+            ) : notifications && notifications.length > 0 ? (
+              <span className="absolute top-2 right-2 w-1.5 h-1.5 bg-blue-500/60 rounded-full"></span>
+            ) : null}
           </button>
 
           {showNotifications && (
-            <div className={`absolute right-0 mt-3 w-80 rounded-[24px] border shadow-2xl p-4 z-[1000] animate-in fade-in slide-in-from-top-2 duration-200 ${theme === 'dark' ? 'bg-zinc-900 border-white/10 text-white' : 'bg-white border-slate-200 text-slate-800'}`}>
-              <div className="flex justify-between items-center pb-3 border-b border-white/5 mb-3 text-left">
-                <span className="text-[9px] font-black uppercase tracking-widest text-zinc-400">System Notifications</span>
+            <div className={`absolute right-0 mt-3 w-80 sm:w-96 rounded-[24px] border shadow-2xl p-4 z-[1000] animate-in fade-in slide-in-from-top-2 duration-200 ${theme === 'dark' ? 'bg-zinc-900 border-white/10 text-white' : 'bg-white border-slate-200 text-slate-800'}`}>
+              <div className={`flex justify-between items-center pb-3 border-b mb-3 text-left ${theme === 'dark' ? 'border-white/5' : 'border-slate-100'}`}>
+                <div className="flex items-center gap-2">
+                  <span className="text-[9px] font-black uppercase tracking-widest text-zinc-400">System Notifications</span>
+                  {unreadCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-md bg-blue-500/15 text-blue-400 text-[8px] font-black uppercase tracking-widest">
+                      {unreadCount} New
+                    </span>
+                  )}
+                </div>
+                {notifications && notifications.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    {unreadCount > 0 && (
+                      <button
+                        onClick={() => markAllNotificationsRead()}
+                        className="text-[8px] font-black uppercase tracking-widest text-blue-400 hover:text-blue-300 transition-colors"
+                      >
+                        Mark Read
+                      </button>
+                    )}
+                    <button
+                      onClick={() => clearAllNotifications()}
+                      className="text-[8px] font-black uppercase tracking-widest text-zinc-500 hover:text-rose-400 transition-colors"
+                    >
+                      Clear All
+                    </button>
+                  </div>
+                )}
               </div>
-              <div className="max-h-60 overflow-y-auto custom-scrollbar space-y-3 pr-1">
+              <div className="max-h-72 overflow-y-auto custom-scrollbar space-y-2.5 pr-1">
                 {notifications && notifications.length > 0 ? (
                   notifications.map((n) => {
                     const { Icon, color } = getNotificationStyles(n.type);
+                    const notifId = n._id || n.id;
                     return (
-                      <div key={n.id} className="p-3 bg-white/5 border border-white/5 rounded-xl flex items-start gap-3 relative group/item">
-                        <div className={`w-8 h-8 rounded-lg bg-white/5 ${color} flex items-center justify-center shrink-0`}><Icon size={16} /></div>
-                        <div className="flex-1 text-left min-w-0">
-                          <p className={`text-[8px] font-black uppercase tracking-widest ${color} mb-0.5`}>{n.title}</p>
-                          <p className={`text-[10px] font-bold leading-snug break-words ${theme === 'dark' ? 'text-zinc-400' : 'text-slate-600'}`}>{n.text}</p>
+                      <div
+                        key={notifId}
+                        onClick={() => handleNotificationClick(n)}
+                        className={`p-3 rounded-xl flex items-start gap-3 relative group/item cursor-pointer border transition-all ${
+                          !n.isRead
+                            ? theme === 'dark'
+                              ? 'bg-blue-500/10 border-blue-500/25 hover:bg-blue-500/15'
+                              : 'bg-blue-50/80 border-blue-200 hover:bg-blue-100/70'
+                            : theme === 'dark'
+                              ? 'bg-white/5 border-white/5 hover:bg-white/10'
+                              : 'bg-slate-50 border-slate-100 hover:bg-slate-100'
+                        }`}
+                      >
+                        <div className={`w-8 h-8 rounded-lg ${theme === 'dark' ? 'bg-white/5' : 'bg-white border border-slate-200'} ${color} flex items-center justify-center shrink-0`}>
+                          <Icon size={16} />
                         </div>
+                        <div className="flex-1 text-left min-w-0 pr-4">
+                          <div className="flex items-center justify-between gap-2 mb-0.5">
+                            <p className={`text-[9px] font-black uppercase tracking-widest ${color} truncate`}>{n.title}</p>
+                            <span className="text-[8px] font-bold text-zinc-500 shrink-0">{formatNotifTime(n.createdAt, n.time)}</span>
+                          </div>
+                          <p className={`text-[10px] font-bold leading-snug break-words ${theme === 'dark' ? 'text-zinc-300' : 'text-slate-600'}`}>{n.message || n.text}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            clearNotification(notifId);
+                          }}
+                          title="Dismiss notification"
+                          className="absolute top-2.5 right-2.5 p-1 rounded-md opacity-0 group-hover/item:opacity-100 text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-all"
+                        >
+                          <X size={12} />
+                        </button>
                       </div>
                     );
                   })
                 ) : (
-                  <div className="py-8 text-center text-zinc-650 text-[10px] font-black uppercase tracking-widest">No active alerts</div>
+                  <div className="py-8 text-center text-zinc-500 text-[10px] font-black uppercase tracking-widest">No active alerts</div>
                 )}
               </div>
             </div>

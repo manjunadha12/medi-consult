@@ -1,6 +1,21 @@
 import express from 'express';
 const router = express.Router();
-import { getPatientProfile, updatePatientProfile, getPatientPrescriptions, deletePrescription, addDoctorReview, raiseComplaint, getPatientComplaints } from '../controllers/patientController.js';
+import {
+  getPatientProfile,
+  updatePatientProfile,
+  getPatientPrescriptions,
+  deletePrescription,
+  addDoctorReview,
+  getPatientReviews,
+  deletePatientReview,
+  raiseComplaint,
+  getPatientComplaints,
+  getPatientNotifications,
+  markNotificationRead,
+  markAllNotificationsRead,
+  deleteNotification,
+  clearAllNotifications
+} from '../controllers/patientController.js';
 import { protect } from '../middleware/auth.js';
 import upload from '../middleware/upload.js';
 
@@ -9,8 +24,17 @@ router.put('/profile/:userId', protect, updatePatientProfile);
 router.get('/prescriptions', protect, getPatientPrescriptions);
 router.delete('/prescription/:id', protect, deletePrescription);
 router.post('/review', protect, addDoctorReview);
+router.get('/reviews', protect, getPatientReviews);
+router.delete('/review/:id', protect, deletePatientReview);
 router.post('/raise-complaint', protect, raiseComplaint);
 router.get('/complaints', protect, getPatientComplaints);
+// Notifications
+router.get('/notifications', protect, getPatientNotifications);
+router.put('/notifications/read-all', protect, markAllNotificationsRead);
+router.put('/notifications/:id/read', protect, markNotificationRead);
+router.delete('/notifications/clear-all', protect, clearAllNotifications);
+router.delete('/notifications/:id', protect, deleteNotification);
+
 
 router.get('/node-ping', (req, res) => res.json({ message: "Patient node active" }));
 

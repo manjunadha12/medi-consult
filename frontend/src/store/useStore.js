@@ -1,8 +1,9 @@
 import { create } from 'zustand';
 import { io } from 'socket.io-client';
 import { toast } from 'react-hot-toast';
-import { BACKEND_URL } from '../utils/api';
-import { auth } from '../utils/firebase';
+import api, { BACKEND_URL } from '../utils/api';
+import { signOutGoogleUnified } from '../utils/googleAuthClient';
+import { ensureGeneralNotificationChannel, showMobileSystemNotification } from '../utils/notifications';
 
 const getInitialUser = () => {
   try {
@@ -25,19 +26,16 @@ const getInitialTheme = () => {
   }
 };
 
-const initialNotifications = [
-  { id: '1', title: 'ANALYSIS READY', text: 'AI swarm is ready to analyze your archived lab reports.', time: '2m ago', type: 'info' },
-  { id: '2', title: 'MEDICATION REMINDER', text: 'Dose scheduled: Take 1x Paracetamol in 30 minutes.', time: '30m ago', type: 'reminder' },
-  { id: '3', title: 'REGISTRY SYNC', text: 'Patient profile synchronized with Central Medical Node.', time: '1h ago', type: 'sync' },
-];
-
 const getInitialNotifications = () => {
   try {
     const stored = localStorage.getItem('notifications');
-    if (stored !== null) return JSON.parse(stored);
-    return initialNotifications;
+    if (!stored) return [];
+    const parsed = JSON.parse(stored);
+    if (!Array.isArray(parsed)) return [];
+    // Filter out legacy hardcoded placeholder notifications
+    return parsed.filter(n => !['1', '2', '3'].includes(String(n.id || '')) || n._id);
   } catch (err) {
-    return initialNotifications;
+    return [];
   }
 };
 
@@ -99,28 +97,59 @@ const useStore = create((set, get) => ({
 
     console.log(`[STORE_SOCKET] Initializing neural link on origin: ${BACKEND_URL || 'Auto'}`);
 
-    // Config for robust mobile connection
+    // Config for robust web & mobile connection
     const socketOptions = {
-      transports: ['websocket', 'polling'], // Prefer websocket for speed
+      transports: ['polling', 'websocket'], // Start with polling for instant proxy handshake, then upgrade to websocket
       reconnectionAttempts: 20,
-      reconnectionDelay: 3000,
-      withCredentials: true,
+      reconnectionDelay: 2000,
+      withCredentials: false,
       autoConnect: true,
-      timeout: 10000
+      timeout: 15000
     };
 
     const newSocket = io(BACKEND_URL || undefined, socketOptions);
 
     newSocket.on('connect', () => {
       console.log("[STORE_SOCKET] Neural Link Active:", newSocket.id);
+      toast.dismiss('socket-error');
       get().registerUserSockets();
+      ensureGeneralNotificationChannel();
+      get().fetchNotifications();
       if (user?.role === 'patient') {
         toast.success("Neural Link Synchronized", { id: 'socket-sync' });
       }
     });
 
+    newSocket.on('new-notification', (notif) => {
+      if (!notif) return;
+      get().prependNotification(notif);
+      showMobileSystemNotification(notif);
+      toast(notif.title || 'New Notification', {
+        id: `notif-${notif._id || Date.now()}`,
+        icon: '🔔',
+      });
+    });
+
     newSocket.on('connect_error', (err) => {
       console.error("[STORE_SOCKET] Connection Failure:", err.message);
+
+      // Fallback to Dev Node (Port 5001) or local loopback if initial socket target fails
+      if (newSocket.io.uri.includes(':5000')) {
+        const fallbackURL = newSocket.io.uri.replace(':5000', ':5001').replace('https', 'http');
+        console.log(`[STORE_SOCKET] SSL Block detected. Falling back to Dev Node: ${fallbackURL}`);
+        newSocket.io.uri = fallbackURL;
+        newSocket.connect();
+        return;
+      }
+
+      // If Vite same-origin proxy failed on localhost or LAN IP, try direct HTTP Dev Node on 5001
+      if (typeof window !== 'undefined' && window.location.protocol === 'http:' && newSocket.io.uri.includes(':5173')) {
+        const fallbackLocal = `http://${window.location.hostname}:5001`;
+        console.log(`[STORE_SOCKET] Vite proxy retry via direct Dev Node: ${fallbackLocal}`);
+        newSocket.io.uri = fallbackLocal;
+        newSocket.connect();
+        return;
+      }
 
       // DIAGNOSTIC TOAST
       toast.error(`Neural Link Sync Error: ${err.message}`, { id: 'socket-error' });
@@ -128,14 +157,6 @@ const useStore = create((set, get) => ({
       // If we are on mobile (using IP) and it fails, it's likely a network/IP issue
       if (BACKEND_URL && BACKEND_URL.includes('192.168')) {
           console.warn("[STORE_SOCKET] Mobile Node Sync Error. Ensure phone is on same WiFi as PC and IP matches.");
-      }
-
-      // Fallback to Dev Node (Port 5001) if Port 5000 is blocked by SSL
-      if (newSocket.io.uri.includes(':5000')) {
-        const fallbackURL = newSocket.io.uri.replace(':5000', ':5001').replace('https', 'http');
-        console.log(`[STORE_SOCKET] SSL Block detected. Falling back to Dev Node: ${fallbackURL}`);
-        newSocket.io.uri = fallbackURL;
-        newSocket.connect();
       }
     });
 
@@ -229,6 +250,8 @@ const useStore = create((set, get) => ({
     localStorage.setItem('user', JSON.stringify(user));
     set({ user });
     if (user) {
+      ensureGeneralNotificationChannel();
+      get().fetchNotifications();
       const { socket } = get();
       if (!socket) {
         get().initializeGlobalSocket();
@@ -238,22 +261,77 @@ const useStore = create((set, get) => ({
     }
   },
 
-  setNotifications: (notifications) => {
-    localStorage.setItem('notifications', JSON.stringify(notifications));
-    set({ notifications });
+  fetchNotifications: async () => {
+    try {
+      const token = localStorage.getItem('mediconsult_token');
+      if (!token && !get().user) return;
+      const { data } = await api.get('/notifications');
+      if (Array.isArray(data)) {
+        const prevIds = new Set((get().notifications || []).map(n => String(n._id || n.id)));
+        localStorage.setItem('notifications', JSON.stringify(data));
+        set({ notifications: data });
+
+        // Trigger native Android notification for unread alerts arrived while offline/backgrounded
+        const newlyUnread = data.filter(n => !n.isRead && !prevIds.has(String(n._id || n.id))).slice(0, 3);
+        newlyUnread.forEach(n => showMobileSystemNotification(n));
+      }
+    } catch (err) {
+      // Silently fail if unauthenticated or offline
+    }
   },
 
-  clearNotification: (id) => {
+  prependNotification: (notif) => {
     set((state) => {
-      const updated = state.notifications.filter(n => n.id !== id);
+      const notifId = notif._id || notif.id;
+      const filtered = state.notifications.filter(n => (n._id || n.id) !== notifId);
+      const updated = [notif, ...filtered].slice(0, 100);
       localStorage.setItem('notifications', JSON.stringify(updated));
       return { notifications: updated };
     });
   },
 
-  clearAllNotifications: () => {
+  setNotifications: (notifications) => {
+    localStorage.setItem('notifications', JSON.stringify(notifications));
+    set({ notifications });
+  },
+
+  markNotificationRead: async (id) => {
+    set((state) => {
+      const updated = state.notifications.map(n =>
+        (n._id || n.id) === id ? { ...n, isRead: true } : n
+      );
+      localStorage.setItem('notifications', JSON.stringify(updated));
+      return { notifications: updated };
+    });
+    if (id && String(id).length >= 12) {
+      try { await api.put(`/notifications/${id}/read`); } catch (_) {}
+    }
+  },
+
+  markAllNotificationsRead: async () => {
+    set((state) => {
+      const updated = state.notifications.map(n => ({ ...n, isRead: true }));
+      localStorage.setItem('notifications', JSON.stringify(updated));
+      return { notifications: updated };
+    });
+    try { await api.put('/notifications/read-all'); } catch (_) {}
+  },
+
+  clearNotification: async (id) => {
+    set((state) => {
+      const updated = state.notifications.filter(n => (n._id || n.id) !== id);
+      localStorage.setItem('notifications', JSON.stringify(updated));
+      return { notifications: updated };
+    });
+    if (id && String(id).length >= 12) {
+      try { await api.delete(`/notifications/${id}`); } catch (_) {}
+    }
+  },
+
+  clearAllNotifications: async () => {
     localStorage.setItem('notifications', JSON.stringify([]));
     set({ notifications: [] });
+    try { await api.delete('/notifications/clear-all'); } catch (_) {}
   },
 
   logout: async () => {
@@ -263,14 +341,21 @@ const useStore = create((set, get) => ({
     }
 
     try {
-      await auth.signOut();
+      await api.post('/auth/logout');
+    } catch (e) {
+      // Backend logout attempt
+    }
+
+    try {
+      await signOutGoogleUnified();
     } catch (err) {
-      console.warn("[STORE_LOGOUT] Firebase signout failed:", err);
+      console.warn("[STORE_LOGOUT] Google/Firebase signout failed:", err);
     }
 
     localStorage.removeItem('mediconsult_token');
     localStorage.removeItem('user');
-    set({ user: null, socket: null });
+    localStorage.removeItem('notifications');
+    set({ user: null, socket: null, notifications: [] });
   },
 }));
 

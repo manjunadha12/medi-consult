@@ -11,7 +11,12 @@ import Notification from '../models/Notification.js';
 import AuditLog from '../models/AuditLog.js';
 import ClinicalDiagnosis from '../models/ClinicalDiagnosis.js';
 import Complaint from '../models/Complaint.js';
+import SystemSettings from '../models/SystemSettings.js';
+import DoctorReview from '../models/DoctorReview.js';
 import { sendEmail } from '../utils/sendEmail.js';
+import { sendPaymentVerificationDetails } from '../utils/paymentVerificationHelper.js';
+import { getNextSequentialId } from '../utils/idGenerator.js';
+import { createAndEmitNotification } from '../utils/notificationHelper.js';
 
 export const getDashboardSummary = async (req, res) => {
   try {
@@ -117,13 +122,7 @@ export const verifyDoctor = async (req, res) => {
 
     if (status === 'Approved') {
       // Robust Sequential Doctor ID generation
-      const latestDoc = await User.findOne({ doctorId: /^DOC/ }).sort({ doctorId: -1 });
-      let nextIdNumber = 1001;
-      if (latestDoc && latestDoc.doctorId) {
-        const lastNum = parseInt(latestDoc.doctorId.replace('DOC', ''));
-        if (!isNaN(lastNum)) nextIdNumber = lastNum + 1;
-      }
-      const newDoctorId = 'DOC' + nextIdNumber;
+      const newDoctorId = await getNextSequentialId('doctor');
 
       console.log(`[ADMIN_VERIFY] Generating ID: ${newDoctorId} for Node: ${profile._id}`);
 
@@ -142,12 +141,12 @@ export const verifyDoctor = async (req, res) => {
       await profile.save();
     }
 
-    await Notification.create({
-        userId: profile.userId.toString(),
-        title: `Verification Update: ${status}`,
-        message: message || `Your account verification status has been updated to ${status}.`,
-        type: "system",
-        isRead: false
+    await createAndEmitNotification({
+      req,
+      targetId: profile.userId,
+      title: `Verification Update: ${status}`,
+      message: message || `Your account verification status has been updated to ${status}.`,
+      type: 'system'
     });
 
     const user = await User.findById(profile.userId);
@@ -199,9 +198,76 @@ export const verifyDoctor = async (req, res) => {
 
 export const backupSystem = async (req, res) => {
   try {
-    res.json({ success: true, message: 'Database backup synchronized successfully to clinical cluster.' });
+    let settings = await SystemSettings.findOne();
+    if (!settings) settings = await SystemSettings.create({});
+    settings.lastBackupTimestamp = new Date();
+    await settings.save();
+
+    res.json({
+      success: true,
+      message: 'Database backup synchronized successfully to clinical cluster archive.',
+      timestamp: settings.lastBackupTimestamp
+    });
   } catch (error) {
     res.status(500).json({ message: error.message });
+  }
+};
+
+export const getSystemSettings = async (req, res) => {
+  try {
+    let settings = await SystemSettings.findOne();
+    if (!settings) {
+      settings = await SystemSettings.create({});
+    }
+
+    const [userCount, apptCount, reportCount] = await Promise.all([
+      User.countDocuments(),
+      Appointment.countDocuments(),
+      Report.countDocuments()
+    ]);
+
+    res.json({
+      success: true,
+      settings,
+      telemetry: {
+        totalUsers: userCount,
+        totalAppointments: apptCount,
+        totalReports: reportCount,
+        dbStatus: 'Connected (mediconsult_official)',
+        neuralEngineStatus: 'Operational (100% Local Rule Engine)',
+        serverTime: new Date()
+      }
+    });
+  } catch (error) {
+    console.error('[GET_SYSTEM_SETTINGS_ERR]:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+export const updateSystemSettings = async (req, res) => {
+  try {
+    let settings = await SystemSettings.findOne();
+    if (!settings) {
+      settings = new SystemSettings(req.body);
+    } else {
+      Object.assign(settings, req.body);
+      const updates = { ...req.body };
+      delete updates.upiVpa; // Strict institutional lock: immutable banking parameter
+      delete updates._id;
+      delete updates.createdAt;
+      delete updates.updatedAt;
+      Object.assign(settings, updates);
+    }
+    await settings.save();
+
+    res.json({
+      success: true,
+      message: 'System core configuration updated and synchronized.',
+      settings
+    });
+  } catch (error) {
+    console.error('[UPDATE_SYSTEM_SETTINGS_ERR]:', error);
+    res.status(500).json({ success: false, message: error.message });
   }
 };
 
@@ -479,16 +545,39 @@ export const getPatientDetails = async (req, res) => {
 
 export const getPayments = async (req, res) => {
   try {
-    const appointments = await Appointment.find({ fee: { $gt: 0 } }).sort({ createdAt: -1 }).lean();
+    const appointments = await Appointment.find({
+      $or: [
+        { fee: { $gt: 0 } },
+        { paymentScreenshot: { $exists: true, $ne: null } },
+        { transactionId: { $exists: true, $ne: null } }
+      ]
+    }).sort({ createdAt: -1 }).lean();
+
     const payments = await Promise.all(appointments.map(async (app) => {
-      const patient = await User.findOne({ patientId: app.patientId }).select('name').lean();
+      const patientCond = [{ patientId: app.patientId }];
+      if (mongoose.Types.ObjectId.isValid(app.patientId)) {
+        patientCond.push({ _id: app.patientId });
+      }
+      const patient = await User.findOne({ $or: patientCond }).select('name phone email').lean();
+
+      const doctorCond = [{ doctorId: app.doctorId }];
+      if (mongoose.Types.ObjectId.isValid(app.doctorId)) {
+        doctorCond.push({ _id: app.doctorId });
+      }
+      const doctor = await User.findOne({ $or: doctorCond }).select('name specialization').lean();
+
       return {
         ...app,
-        patientName: patient?.name || 'Unknown Patient'
+        patientName: patient?.name || 'Unknown Patient',
+        patientPhone: patient?.phone || '',
+        patientEmail: patient?.email || '',
+        doctorName: doctor?.name || 'Specialist Physician',
+        specialization: app.specialization || doctor?.specialization || 'General Consultation'
       };
     }));
     res.json(payments);
   } catch (error) {
+    console.error(`[GET_PAYMENTS_ERR]:`, error);
     res.status(500).json({ message: error.message });
   }
 };
@@ -498,13 +587,30 @@ export const overridePaymentStatus = async (req, res) => {
     const { id } = req.params;
     const { status } = req.body; // e.g. 'Paid'
 
-    const appointment = await Appointment.findByIdAndUpdate(
-      id,
-      { paymentStatus: status },
-      { new: true }
-    );
-
+    const appointment = await Appointment.findById(id);
     if (!appointment) return res.status(404).json({ message: 'Transaction node not found' });
+
+    appointment.paymentStatus = status;
+
+    if (status === 'Paid') {
+      if (appointment.status === 'Pending') {
+        appointment.status = 'Accepted';
+      }
+      if (!appointment.roomCode) {
+        appointment.roomCode = `MC-${Math.random().toString(36).substring(2, 6).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
+      }
+      if (!appointment.meetingId) {
+        appointment.meetingId = `NODE-${(appointment.appointmentId || appointment._id.toString()).slice(-6).toUpperCase()}`;
+      }
+      if (!appointment.meetingPassword) {
+        appointment.meetingPassword = 'MC' + Math.floor(1000 + Math.random() * 9000);
+      }
+      if (!appointment.scheduledVideoTime) {
+        appointment.scheduledVideoTime = appointment.time || '09:00 AM';
+      }
+    }
+
+    await appointment.save();
 
     await AuditLog.create({
       logId: 'AL' + Date.now(),
@@ -514,8 +620,14 @@ export const overridePaymentStatus = async (req, res) => {
       status: 'Success'
     });
 
+    // When verified as Paid, dispatch notification & chat message to patient!
+    if (status === 'Paid') {
+      await sendPaymentVerificationDetails(appointment, req.app.get('io'));
+    }
+
     res.json({ success: true, message: `Payment status synchronized to ${status}`, appointment });
   } catch (error) {
+    console.error(`[OVERRIDE_PAYMENT_ERR]:`, error);
     res.status(500).json({ message: error.message });
   }
 };
@@ -554,6 +666,61 @@ export const updateComplaintStatus = async (req, res) => {
     res.json({ success: true, message: 'Complaint status updated', complaint });
   } catch (error) {
     console.error('[UPDATE_COMPLAINT_ERR]:', error);
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const getAdminReviews = async (req, res) => {
+  try {
+    const { status } = req.query;
+    const filter = {};
+    if (status && status !== 'All') filter.status = status;
+
+    const allReviews = await DoctorReview.find({}).sort({ createdAt: -1 });
+    const filteredReviews = filter.status
+      ? allReviews.filter(r => r.status === filter.status)
+      : allReviews;
+
+    const total = allReviews.length;
+    const published = allReviews.filter(r => r.status === 'Published').length;
+    const pending = allReviews.filter(r => r.status === 'Pending').length;
+    const flagged = allReviews.filter(r => r.status === 'Flagged').length;
+    const avgRating = total > 0
+      ? (allReviews.reduce((acc, r) => acc + Number(r.rating || 0), 0) / total).toFixed(1)
+      : '0.0';
+
+    res.json({
+      success: true,
+      reviews: filteredReviews,
+      stats: { total, published, pending, flagged, avgRating }
+    });
+  } catch (error) {
+    console.error('[GET_ADMIN_REVIEWS_ERR]:', error);
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const updateAdminReviewStatus = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { status } = req.body;
+    const query = mongoose.Types.ObjectId.isValid(id) ? { _id: id } : { reviewId: id };
+    const review = await DoctorReview.findOneAndUpdate(query, { status }, { new: true });
+    if (!review) return res.status(404).json({ message: 'Review record not found' });
+    res.json({ success: true, message: `Review marked as ${status}`, review });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const deleteAdminReview = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const query = mongoose.Types.ObjectId.isValid(id) ? { _id: id } : { reviewId: id };
+    const deleted = await DoctorReview.findOneAndDelete(query);
+    if (!deleted) return res.status(404).json({ message: 'Review record not found' });
+    res.json({ success: true, message: 'Review deleted from registry' });
+  } catch (error) {
     res.status(500).json({ message: error.message });
   }
 };

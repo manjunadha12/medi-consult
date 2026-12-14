@@ -1,15 +1,23 @@
 package com.mediconsult.app;
 
 import android.Manifest;
+import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.net.http.SslError;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.BridgeWebViewClient;
 import android.view.WindowManager;
@@ -19,6 +27,7 @@ import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
     private static final int PERMISSION_REQUEST_CODE = 1234;
+    private WebView printTempWebView;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -43,6 +52,7 @@ public class MainActivity extends BridgeActivity {
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 permList.add(Manifest.permission.READ_MEDIA_IMAGES);
+                permList.add(Manifest.permission.POST_NOTIFICATIONS);
             } else {
                 permList.add(Manifest.permission.READ_EXTERNAL_STORAGE);
             }
@@ -81,6 +91,10 @@ public class MainActivity extends BridgeActivity {
             settings.setDomStorageEnabled(true);
             settings.setGeolocationEnabled(true);
             settings.setDatabaseEnabled(true);
+            settings.setAllowFileAccess(true);
+
+            // Register native Print & PDF viewer bridge for Capacitor WebView
+            webView.addJavascriptInterface(new MediConsultNativeBridge(webView), "MediConsultNative");
 
             // Bypass self-signed SSL errors in local development
             webView.setWebViewClient(new BridgeWebViewClient(this.getBridge()) {
@@ -168,6 +182,74 @@ public class MainActivity extends BridgeActivity {
         if (this.getBridge() != null && this.getBridge().getWebView() != null) {
             this.getBridge().getWebView().resumeTimers();
             this.getBridge().getWebView().onResume();
+        }
+    }
+
+    private class MediConsultNativeBridge {
+        private final WebView mainWebView;
+
+        MediConsultNativeBridge(WebView webView) {
+            this.mainWebView = webView;
+        }
+
+        @JavascriptInterface
+        public void printCurrentPage(final String jobTitle) {
+            runOnUiThread(() -> {
+                try {
+                    PrintManager printManager = (PrintManager) getSystemService(Context.PRINT_SERVICE);
+                    if (printManager == null || mainWebView == null) return;
+                    String safeTitle = (jobTitle != null && !jobTitle.trim().isEmpty()) ? jobTitle.trim() : "MediConsult_Document";
+                    PrintDocumentAdapter adapter = mainWebView.createPrintDocumentAdapter(safeTitle);
+                    printManager.print(safeTitle, adapter, new PrintAttributes.Builder().build());
+                } catch (Exception e) {
+                    android.util.Log.e("MC_PRINT_ERR", "Native printCurrentPage failed", e);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void printHtml(final String htmlContent, final String jobTitle) {
+            runOnUiThread(() -> {
+                try {
+                    WebView tempWebView = new WebView(MainActivity.this);
+                    tempWebView.getSettings().setJavaScriptEnabled(true);
+                    tempWebView.setWebViewClient(new WebViewClient() {
+                        @Override
+                        public void onPageFinished(WebView view, String url) {
+                            try {
+                                PrintManager printManager = (PrintManager) getSystemService(Context.PRINT_SERVICE);
+                                if (printManager != null) {
+                                    String safeTitle = (jobTitle != null && !jobTitle.trim().isEmpty()) ? jobTitle.trim() : "MediConsult_Record";
+                                    PrintDocumentAdapter adapter = view.createPrintDocumentAdapter(safeTitle);
+                                    printManager.print(safeTitle, adapter, new PrintAttributes.Builder().build());
+                                }
+                            } catch (Exception ex) {
+                                android.util.Log.e("MC_PRINT_HTML_ERR", "PrintManager launch failed", ex);
+                            } finally {
+                                printTempWebView = null;
+                            }
+                        }
+                    });
+                    printTempWebView = tempWebView;
+                    tempWebView.loadDataWithBaseURL(null, htmlContent != null ? htmlContent : "", "text/html", "UTF-8", null);
+                } catch (Exception e) {
+                    android.util.Log.e("MC_PRINT_HTML_ERR", "Native printHtml failed", e);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openExternalUrl(final String url) {
+            runOnUiThread(() -> {
+                try {
+                    if (url == null || url.trim().isEmpty()) return;
+                    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url.trim()));
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                } catch (Exception e) {
+                    android.util.Log.e("MC_OPEN_URL_ERR", "Unable to open URL: " + url, e);
+                }
+            });
         }
     }
 }

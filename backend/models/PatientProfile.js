@@ -3,10 +3,15 @@ import mongoose from 'mongoose';
 const patientProfileSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   patientId: { type: String, required: true, unique: true },
+  dob: { type: String },
   age: { type: Number },
   gender: { type: String },
   bloodGroup: { type: String },
   address: { type: String },
+  guardianName: { type: String },
+  guardianPhone: { type: String },
+  profession: { type: String },
+  aadhaarNumber: { type: String },
   allergies: [String],
   emergencyContact: {
     name: String,

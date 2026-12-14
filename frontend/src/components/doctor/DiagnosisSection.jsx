@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import api, { BACKEND_URL } from '../../utils/api';
+import { printDocument } from '../../utils/mobileActions';
+import ClinicalDatePicker from '../common/ClinicalDatePicker';
 import {
   Plus, FileText, Calendar, Clock, User, Save,
   ChevronRight, ChevronDown, Download, Printer,
@@ -169,7 +171,6 @@ const DiagnosisSection = ({ patientId, patientName, initialHistory = [], onRecor
   };
 
   const printRecord = (record) => {
-    const printWindow = window.open('', '_blank');
     const content = `
       <html>
         <head>
@@ -231,12 +232,11 @@ const DiagnosisSection = ({ patientId, patientName, initialHistory = [], onRecor
           <div class="footer">
             This is an electronically generated medical record authenticated by the MediConsult Neural Network.
           </div>
-          <script>window.print(); setTimeout(() => window.close(), 500);</script>
+          <script>if (!window.MediConsultNative) { window.print(); setTimeout(() => window.close(), 500); }</script>
         </body>
       </html>
     `;
-    printWindow.document.write(content);
-    printWindow.document.close();
+    printDocument({ title: `Diagnosis_${patientName || 'Record'}`, htmlContent: content });
   };
 
   return (
@@ -444,11 +444,10 @@ const DiagnosisSection = ({ patientId, patientName, initialHistory = [], onRecor
                     </div>
                     <div className="text-left">
                        <label className="text-[9px] font-black text-zinc-500 uppercase ml-1">Next Review Target</label>
-                       <input
-                         type="date"
-                         className={`w-full p-4 rounded-2xl border outline-none font-bold text-xs mt-1 transition-all ${theme === 'dark' ? 'bg-zinc-900 border-white/5 text-white focus:border-blue-500' : 'bg-slate-50 border-slate-200'}`}
+                       <ClinicalDatePicker
                          value={formData.nextReviewDate}
-                         onChange={e => setFormData({...formData, nextReviewDate: e.target.value})}
+                         onChange={val => setFormData({...formData, nextReviewDate: val})}
+                         className={`w-full p-4 rounded-2xl border outline-none font-bold text-xs mt-1 transition-all ${theme === 'dark' ? 'bg-zinc-900 border-white/5 text-white focus:border-blue-500' : 'bg-slate-50 border-slate-200'}`}
                        />
                     </div>
                     <div className="flex items-end">

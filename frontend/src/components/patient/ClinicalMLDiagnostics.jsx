@@ -136,7 +136,25 @@ const ClinicalMLDiagnostics = ({ mlResult, reportId, onStatusUpdated }) => {
         glowColor: 'bg-sky-500/5'
       };
     }
-    // 11. Urine
+    // 11. Dental / Odontology
+    if (text.includes('dental') || text.includes('odontology') || text.includes('oral') || text.includes('tooth')) {
+      return {
+        icon: <Stethoscope className="text-teal-400" size={24} />,
+        label: 'Dental Examination & Odontology',
+        badgeColor: 'text-teal-400 bg-teal-500/10 border-teal-500/20',
+        glowColor: 'bg-teal-500/5'
+      };
+    }
+    // 12. Clinical Document NLP
+    if (text.includes('clinical-document-nlp') || text.includes('document engine') || text.includes('check-up') || text.includes('tympanometry')) {
+      return {
+        icon: <FileCheck className="text-blue-400" size={24} />,
+        label: 'Clinical Document NLP Analysis',
+        badgeColor: 'text-blue-400 bg-blue-500/10 border-blue-500/20',
+        glowColor: 'bg-blue-500/5'
+      };
+    }
+    // 13. Urine
     if (text.includes('urine') || text.includes('urinalysis') || text.includes('urology')) {
       return {
         icon: <FlaskConical className="text-amber-400" size={24} />,
@@ -145,7 +163,7 @@ const ClinicalMLDiagnostics = ({ mlResult, reportId, onStatusUpdated }) => {
         glowColor: 'bg-amber-500/5'
       };
     }
-    // 12. Blood
+    // 14. Blood
     if (text.includes('blood') || text.includes('mimic') || text.includes('hematolog') || text.includes('lab')) {
       return {
         icon: <FlaskConical className="text-emerald-400" size={24} />,
@@ -250,7 +268,7 @@ const ClinicalMLDiagnostics = ({ mlResult, reportId, onStatusUpdated }) => {
           <div>
             <div className="flex items-center gap-2 flex-wrap mb-1">
               <span className="px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 text-[9px] font-black uppercase tracking-widest flex items-center gap-1.5">
-                <Sparkles size={11} /> Dedicated Clinical ML Engine
+                <Sparkles size={11} /> {['Clinical-Document-NLP', 'Standard-Rule-Engine'].includes(modelType) ? 'Clinical Document Engine' : 'Dedicated Clinical ML Engine'}
               </span>
               <span className={`px-2.5 py-0.5 rounded-full border text-[8px] font-black uppercase tracking-wider ${categoryTheme.badgeColor}`}>
                 {categoryTheme.label}

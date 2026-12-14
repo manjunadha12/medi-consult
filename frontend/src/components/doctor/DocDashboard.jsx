@@ -17,7 +17,6 @@ const DocDashboard = () => {
   const navigate = useNavigate();
   const [summary, setSummary] = useState(null);
   const [profile, setProfile] = useState(null);
-  const [availability, setAvailability] = useState('Available');
   const [queue, setQueue] = useState([]);
   const [loading, setLoading] = useState(true);
   const [input, setInput] = useState('');
@@ -36,7 +35,6 @@ const DocDashboard = () => {
       ]);
       setSummary(summaryRes.data);
       setProfile(profileRes.data);
-      setAvailability(profileRes.data?.availabilityStatus || 'Available');
       setQueue(Array.isArray(queueRes.data) ? queueRes.data : []);
     } catch (err) {
       console.error("Dashboard fetch error:", err);
@@ -45,24 +43,31 @@ const DocDashboard = () => {
     }
   };
 
-  const handleAvailabilityChange = async (status) => {
-    try {
-      await api.post('/doctor/update-availability', { status });
-      setAvailability(status);
-      toast.success(`Status updated to ${status}`);
-    } catch (err) {
-      console.error(err);
-    }
-  };
+  const todayStr = (() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  })();
+
+  const activeTodayQueue = queue.filter(p => {
+    const d = p.date || p.createdAt;
+    if (!d) return false;
+    const dateObj = new Date(d);
+    if (isNaN(dateObj.getTime())) return false;
+    const dStr = `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}-${String(dateObj.getDate()).padStart(2, '0')}`;
+    const s = (p.status || '').toLowerCase();
+    const isFinished = s === 'completed' || s === 'cancelled' || s === 'rejected';
+    return dStr === todayStr && !isFinished;
+  });
 
   return (
-    <div className="flex min-h-screen bg-[#050505] text-zinc-300 text-left neural-grid pb-24">
+    <div className="flex min-h-screen bg-[#050505] text-zinc-300 text-left neural-grid">
       <div className="flex-1 flex flex-col overflow-hidden relative">
         <Navbar />
 
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 custom-scrollbar relative z-10">
-          <div className="max-w-[1600px] mx-auto flex flex-col min-h-full">
-            <div className="flex-1 space-y-6 lg:space-y-10">
+        <main className="flex-1 overflow-y-auto custom-scrollbar relative z-10 flex flex-col">
+          <div className="flex-1 p-4 sm:p-6 lg:p-8 w-full">
+            <div className="max-w-[1600px] mx-auto flex flex-col min-h-full">
+              <div className="flex-1 space-y-6 lg:space-y-10">
 
               {/* Welcome Panel */}
               <div className="flex flex-col lg:flex-row gap-6 lg:gap-8">
@@ -82,23 +87,6 @@ const DocDashboard = () => {
                       <span className="flex items-center gap-2 text-[8px] sm:text-[10px] font-black uppercase text-zinc-400 tracking-widest"><Activity size={12} className="text-blue-400" /> {profile?.department || 'OPD'}</span>
                       <button onClick={() => navigate('/doctor/network')} className="flex items-center gap-2 text-[8px] sm:text-[10px] font-black uppercase text-blue-400 hover:text-blue-300 tracking-widest transition-colors"><Users size={12}/> Network Node</button>
                     </div>
-                  </div>
-                  <div className="text-center md:text-right space-y-2 sm:space-y-3 shrink-0 relative z-10 w-full md:w-auto">
-                    <p className="text-[8px] sm:text-[9px] font-black text-zinc-500 uppercase tracking-[0.3em]">Status Node</p>
-                    <select
-                      value={availability}
-                      onChange={(e) => handleAvailabilityChange(e.target.value)}
-                      className={`w-full md:w-auto px-4 sm:px-5 py-2 sm:py-3 rounded-xl sm:rounded-2xl font-black text-[9px] sm:text-[10px] uppercase tracking-widest outline-none border transition-all cursor-pointer shadow-sm ${
-                        availability === 'Available' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' :
-                        availability === 'Busy' ? 'bg-amber-500/10 text-amber-400 border-amber-500/20' :
-                        'bg-zinc-900 text-zinc-400 border-white/5'
-                      }`}
-                    >
-                      <option value="Available" className="bg-zinc-950 text-zinc-300">Available</option>
-                      <option value="Busy" className="bg-zinc-950 text-zinc-300">Busy</option>
-                      <option value="On Break" className="bg-zinc-950 text-zinc-300">On Break</option>
-                      <option value="Offline" className="bg-zinc-950 text-zinc-300">Offline</option>
-                    </select>
                   </div>
                 </div>
               </div>
@@ -160,11 +148,11 @@ const DocDashboard = () => {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-white/5">
-                        {queue.length > 0 ? queue.map((p, i) => (
+                        {activeTodayQueue.length > 0 ? activeTodayQueue.map((p, i) => (
                           <tr key={i} className={`hover:bg-white/5 transition-all ${p.isEmergency ? 'bg-red-500/5' : ''}`}>
                             <td className="px-6 sm:px-8 py-6 sm:py-8">
-                               <div className={`w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl flex items-center justify-center font-black text-base sm:text-lg border-2 ${p.isEmergency ? 'bg-red-500/10 border-red-500/20 text-red-400 animate-pulse' : 'bg-blue-500/10 border-blue-500/20 text-blue-400'}`}>
-                                  #{p.tokenNumber}
+                               <div className={`w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl flex items-center justify-center font-black text-xs sm:text-sm font-mono border-2 ${p.isEmergency ? 'bg-red-500/10 border-red-500/20 text-red-400 animate-pulse' : 'bg-blue-500/10 border-blue-500/20 text-blue-400'}`}>
+                                  #{String(p.tokenNumber || 1).padStart(3, '0')}
                                </div>
                             </td>
                             <td className="px-6 sm:px-8 py-6 sm:py-8">
@@ -221,7 +209,7 @@ const DocDashboard = () => {
                           </tr>
                         )) : (
                           <tr>
-                            <td colSpan="5" className="px-6 sm:px-8 py-16 sm:py-20 text-center text-zinc-500 italic font-black uppercase text-[10px] tracking-[0.4em]">Neural Queue Empty</td>
+                            <td colSpan="5" className="px-6 sm:px-8 py-16 sm:py-20 text-center text-zinc-500 italic font-black uppercase text-[10px] tracking-[0.4em]">Today's OP Queue Empty &bull; Yesterday's OP in Archive</td>
                           </tr>
                         )}
                       </tbody>
@@ -298,11 +286,12 @@ const DocDashboard = () => {
                   </div>
                 </div>
               </div>
-
-              <div className="mt-20 shrink-0">
-                 <Footer />
-              </div>
             </div>
+          </div>
+          </div>
+
+          <div className="mt-10 shrink-0 w-full">
+            <Footer />
           </div>
         </main>
       </div>

@@ -3,6 +3,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import useStore from '../../store/useStore';
 import Navbar from '../common/Navbar';
 import Footer from '../common/Footer';
+import MedicineAssistantModal from '../common/MedicineAssistantModal';
 import { safeNum } from '../../utils/mathUtils';
 import {
   Brain, TrendingUp, ChevronRight, Clock, Sparkles, CheckCircle, Pill,
@@ -72,6 +73,8 @@ const PatientDashboard = () => {
     user: currentUser,
     theme,
     notifications,
+    fetchNotifications,
+    markNotificationRead,
     clearNotification,
     clearAllNotifications,
     incomingCall,
@@ -83,6 +86,7 @@ const PatientDashboard = () => {
   const [appointments, setAppointments] = useState([]);
   const [reports, setReports] = useState([]);
   const [medicines, setMedicines] = useState([]);
+  const [assistantMedicine, setAssistantMedicine] = useState(null);
   const [healthLogs, setHealthLogs] = useState([]);
   const [isConnected, setIsConnected] = useState(true);
 
@@ -97,7 +101,8 @@ const PatientDashboard = () => {
     vitals: 'Syncing',
     adherence: '...',
     risk: '...',
-    efficiency: '...'
+    efficiency: '...',
+    lastSync: '...'
   });
 
   useEffect(() => {
@@ -106,8 +111,37 @@ const PatientDashboard = () => {
       fetchReports();
       fetchHealthLogs();
       fetchMedicines();
+      fetchLiveNotifications();
     }
   }, [currentUser?.userId]);
+
+  const fetchLiveNotifications = async () => {
+    await fetchNotifications();
+  };
+
+  const handleClearSingleNotif = async (e, notifId) => {
+    if (e && e.stopPropagation) e.stopPropagation();
+    await clearNotification(notifId);
+  };
+
+  const handleNotifClick = (n) => {
+    const nId = n._id || n.id;
+    if (nId && !n.isRead) markNotificationRead(nId);
+    if (n.type === 'neural_message' || n.type === 'message') {
+      navigate('/patient/chat');
+    } else if (n.type === 'prescription' || n.title?.toLowerCase().includes('prescription')) {
+      navigate('/patient/prescriptions');
+    } else if (n.type === 'appointment' || n.type === 'payment_verified' || n.title?.toLowerCase().includes('consultation') || n.title?.toLowerCase().includes('payment')) {
+      navigate('/patient/consultation-details');
+    } else if (n.type === 'report') {
+      navigate('/patient/reports/upload');
+    }
+  };
+
+  const handleClearAllNotifs = async () => {
+    await clearAllNotifications();
+    toast.success('Alerts cleared');
+  };
 
   const fetchMedicines = async () => {
     try {
@@ -153,44 +187,78 @@ const PatientDashboard = () => {
     let vitalsStatus = 'Normal';
     let riskLevel = 'Low';
     let trendText = '+2.1%';
+    let lastSyncText = 'No Logs Yet';
 
-    let latestLog = null;
-    let previousLog = null;
+    const flagCritical = (penalty) => {
+      baseScore -= penalty;
+      vitalsStatus = 'Critical';
+      riskLevel = 'High';
+    };
+
+    const flagWarning = (penalty) => {
+      baseScore -= penalty;
+      if (vitalsStatus !== 'Critical') vitalsStatus = 'Warning';
+      if (riskLevel !== 'High') riskLevel = 'Medium';
+    };
 
     if (logsArray.length > 0) {
       const sorted = [...logsArray].sort((a, b) => new Date(a.date || a.createdAt) - new Date(b.date || b.createdAt));
-      latestLog = sorted[sorted.length - 1];
-      previousLog = sorted.length > 1 ? sorted[sorted.length - 2] : latestLog;
+      const latestLog = sorted[sorted.length - 1];
+      const previousLog = sorted.length > 1 ? sorted[sorted.length - 2] : latestLog;
 
       if (latestLog) {
+        const sys = Number(latestLog.bp_systolic) || 0;
+        const dia = Number(latestLog.bp_diastolic) || 0;
+        const oxy = Number(latestLog.oxygen) || 0;
+        const sug = Number(latestLog.sugar) || 0;
+        const hr = Number(latestLog.heartbeat) || 0;
+        const temp = Number(latestLog.temperature) || 0;
+
         // Evaluate Systolic BP (Ideal: 90-125)
-        if (latestLog.bp_systolic > 160) { baseScore -= 20; vitalsStatus = 'Critical'; riskLevel = 'High'; }
-        else if (latestLog.bp_systolic > 140) { baseScore -= 12; if (vitalsStatus !== 'Critical') vitalsStatus = 'Warning'; if (riskLevel !== 'High') riskLevel = 'Medium'; }
-        else if (latestLog.bp_systolic > 130) { baseScore -= 5; }
+        if (sys > 160 || (sys > 0 && sys < 85)) flagCritical(20);
+        else if (sys > 140) flagWarning(12);
+        else if (sys > 130) { baseScore -= 5; }
 
         // Evaluate Diastolic BP (Ideal: 60-85)
-        if (latestLog.bp_diastolic > 100) { baseScore -= 15; vitalsStatus = 'Critical'; riskLevel = 'High'; }
-        else if (latestLog.bp_diastolic > 90) { baseScore -= 8; if (vitalsStatus !== 'Critical') vitalsStatus = 'Warning'; }
+        if (dia > 100 || (dia > 0 && dia < 55)) flagCritical(15);
+        else if (dia > 90) flagWarning(8);
 
         // Evaluate SpO2 Oxygen (Ideal: 95-100%)
-        if (latestLog.oxygen < 90) { baseScore -= 25; vitalsStatus = 'Critical'; riskLevel = 'High'; }
-        else if (latestLog.oxygen < 95) { baseScore -= 10; if (vitalsStatus !== 'Critical') vitalsStatus = 'Warning'; }
+        if (oxy > 0 && oxy < 90) flagCritical(25);
+        else if (oxy > 0 && oxy < 95) flagWarning(10);
 
-        // Evaluate Blood Sugar (Ideal: 70-130 fasting / 140 random)
-        if (latestLog.sugar > 200) { baseScore -= 18; vitalsStatus = 'Critical'; riskLevel = 'High'; }
-        else if (latestLog.sugar > 140) { baseScore -= 8; if (vitalsStatus !== 'Critical') vitalsStatus = 'Warning'; }
+        // Evaluate Blood Sugar (Ideal: 70-140)
+        if (sug > 200 || (sug > 0 && sug < 65)) flagCritical(18);
+        else if (sug > 140) flagWarning(8);
 
         // Evaluate Heart Rate (Ideal: 60-100 bpm)
-        if (latestLog.heartbeat > 120 || latestLog.heartbeat < 45) { baseScore -= 12; if (vitalsStatus !== 'Critical') vitalsStatus = 'Warning'; }
+        if (hr > 130 || (hr > 0 && hr < 45)) flagCritical(15);
+        else if (hr > 110 || (hr > 0 && hr < 55)) flagWarning(10);
 
         // Evaluate Temperature (Ideal: 97.0 - 99.5 °F)
-        if (latestLog.temperature > 101.5) { baseScore -= 15; vitalsStatus = 'Critical'; riskLevel = 'High'; }
-        else if (latestLog.temperature > 99.8) { baseScore -= 6; if (vitalsStatus !== 'Critical') vitalsStatus = 'Warning'; }
+        if (temp > 101.5) flagCritical(15);
+        else if (temp > 99.8) flagWarning(6);
+
+        // Escalate risk/vitals when cumulative multi-vital anomalies drop score below 70
+        if (baseScore < 70) {
+          vitalsStatus = 'Critical';
+          riskLevel = 'High';
+        }
 
         // Calculate Trend percentage between latest and previous vitals
-        const bpDiff = (latestLog.bp_systolic || 120) - (previousLog?.bp_systolic || 120);
+        const prevSys = Number(previousLog?.bp_systolic) || 120;
+        const bpDiff = (sys || 120) - prevSys;
         const trendVal = bpDiff <= 0 ? Math.abs(bpDiff) + 1.8 : -Math.abs(bpDiff);
         trendText = `${trendVal >= 0 ? '+' : ''}${trendVal.toFixed(1)}%`;
+
+        if (latestLog.time) {
+          lastSyncText = latestLog.time;
+        } else {
+          const syncDate = new Date(latestLog.createdAt || latestLog.date);
+          lastSyncText = Number.isNaN(syncDate.getTime())
+            ? 'Synced'
+            : syncDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        }
       }
     }
 
@@ -217,6 +285,7 @@ const PatientDashboard = () => {
       adherence: 'Synchronized',
       risk: riskLevel,
       efficiency: trendText,
+      lastSync: lastSyncText,
       statusTitle,
       statusDescription
     });
@@ -235,15 +304,16 @@ const PatientDashboard = () => {
   };
 
   return (
-    <div className={`flex min-h-screen transition-colors duration-500 text-left neural-grid pb-24 ${
+    <div className={`flex min-h-screen transition-colors duration-500 text-left neural-grid ${
       theme === 'dark' ? 'bg-[#050505] text-zinc-300' : 'bg-[#F8FAFC] text-slate-600'
     }`}>
       <div className="flex-1 flex flex-col overflow-hidden relative">
         <Navbar />
 
-        <main className="flex-1 overflow-y-auto custom-scrollbar relative z-10 p-4 sm:p-6 lg:p-10">
-          <div className="max-w-[1600px] mx-auto flex flex-col min-h-full">
-            <div className="flex-1 space-y-6 sm:space-y-8">
+        <main className="flex-1 overflow-y-auto custom-scrollbar relative z-10 flex flex-col">
+          <div className="flex-1 p-4 sm:p-6 lg:p-10 w-full">
+            <div className="max-w-[1600px] mx-auto flex flex-col min-h-full">
+              <div className="flex-1 space-y-6 sm:space-y-8">
 
               {/* Stat Nodes Grid */}
               {!isConnected && (
@@ -291,7 +361,7 @@ const PatientDashboard = () => {
                 <div className="mt-8 sm:mt-10 flex flex-wrap gap-2 sm:gap-3">
                    {[
                      { label: 'Patient ID', value: currentUser?.userId },
-                     { label: 'Reg. Date', value: '20/5/2024' },
+                     { label: 'Reg. Date', value: currentUser?.createdAt ? new Date(currentUser.createdAt).toLocaleDateString() : 'Active' },
                      { label: 'Last Login', value: new Date().toLocaleDateString(), color: 'text-blue-400' },
                      { label: 'Status', value: 'Verified', color: 'text-emerald-500' }
                    ].map((item, i) => (
@@ -410,10 +480,25 @@ const PatientDashboard = () => {
                           <p className="text-zinc-400 font-bold uppercase text-[8px] sm:text-[10px] tracking-[0.2em] mb-8 lg:mb-10 leading-relaxed">{metrics.statusDescription || `Telemetry indicates ${metrics.efficiency || '+2.1%'} efficiency improvement.`}</p>
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
                              {[
-                               { label: 'Trend', val: metrics.trend, icon: TrendingUp, color: 'emerald' },
-                               { label: 'Vitals', val: metrics.vitals, icon: Activity, color: 'purple' },
+                               {
+                                 label: 'Trend',
+                                 val: metrics.trend,
+                                 icon: TrendingUp,
+                                 color: String(metrics.trend).startsWith('-') ? 'amber' : 'emerald'
+                               },
+                               {
+                                 label: 'Vitals',
+                                 val: metrics.vitals,
+                                 icon: Activity,
+                                 color: metrics.vitals === 'Critical' ? 'rose' : metrics.vitals === 'Warning' ? 'amber' : 'emerald'
+                               },
                                { label: 'Adherence', val: metrics.adherence, icon: CheckCircle, color: 'blue' },
-                               { label: 'Risk', val: metrics.risk, icon: Shield, color: 'amber' }
+                               {
+                                 label: 'Risk',
+                                 val: metrics.risk,
+                                 icon: Shield,
+                                 color: metrics.risk === 'High' ? 'rose' : metrics.risk === 'Medium' ? 'amber' : 'emerald'
+                               }
                              ].map((m, i) => (
                                <div key={i} className={`p-4 bg-[#0A0A0A] border border-white/5 rounded-2xl relative overflow-hidden group`}>
                                   <div className="flex justify-between items-start mb-2 relative z-10">
@@ -422,12 +507,12 @@ const PatientDashboard = () => {
                                   </div>
                                   <p className={`text-[10px] sm:text-xs font-black uppercase relative z-10 ${
                                     m.color === 'emerald' ? 'text-emerald-500' :
-                                    m.color === 'purple' ? 'text-purple-500' :
+                                    m.color === 'rose' ? 'text-rose-500' :
                                     m.color === 'blue' ? 'text-blue-500' : 'text-amber-500'
                                   }`}>{m.val}</p>
                                   <div className={`absolute bottom-0 left-2 right-2 h-[1px] blur-sm opacity-50 ${
                                     m.color === 'emerald' ? 'bg-emerald-500' :
-                                    m.color === 'purple' ? 'bg-purple-500' :
+                                    m.color === 'rose' ? 'bg-rose-500' :
                                     m.color === 'blue' ? 'bg-blue-500' : 'bg-amber-500'
                                   }`}></div>
                                </div>
@@ -437,7 +522,7 @@ const PatientDashboard = () => {
                     </div>
                     <div className="mt-8 lg:mt-12 pt-6 lg:pt-8 border-t border-white/5 flex justify-between items-center opacity-40">
                        <div className="flex items-center gap-2 sm:gap-3 text-[7px] sm:text-[9px] font-black text-zinc-500 uppercase tracking-widest">
-                          <Clock size={10} className="sm:w-3 sm:h-3" /> Last Sync: 09:15 AM
+                          <Clock size={10} className="sm:w-3 sm:h-3" /> Last Sync: {metrics.lastSync || 'No Logs Yet'}
                        </div>
                        <div className="flex items-center gap-2 sm:gap-3 text-[7px] sm:text-[9px] font-black text-zinc-500 uppercase tracking-widest">
                           <Calendar size={10} className="sm:w-3 sm:h-3" /> Cycle: Day 12/30
@@ -472,15 +557,35 @@ const PatientDashboard = () => {
 
                         <div className="space-y-3 relative z-10">
                            {medicines.length > 0 ? medicines.map((rx, idx) => (
-                             <div key={idx} className="p-4 bg-white/5 border border-white/5 rounded-2xl flex items-center justify-between group hover:bg-white/10 transition-all cursor-pointer" onClick={() => navigate('/patient/prescriptions')}>
-                                <div className="text-left">
-                                   <p className="text-[10px] font-black text-white uppercase truncate w-32">{rx.diagnosis || 'General Treatment'}</p>
-                                   <p className="text-[8px] font-bold text-zinc-500 uppercase mt-0.5">{new Date(rx.createdAt).toLocaleDateString()}</p>
+                             <div key={idx} className="p-4 bg-white/5 border border-white/5 rounded-2xl space-y-2.5 group hover:bg-white/[0.07] transition-all">
+                                <div className="flex items-center justify-between cursor-pointer" onClick={() => navigate('/patient/prescriptions')}>
+                                  <div className="text-left">
+                                     <p className="text-[10px] font-black text-white uppercase truncate w-36">{rx.diagnosis || 'General Treatment'}</p>
+                                     <p className="text-[8px] font-bold text-zinc-500 uppercase mt-0.5">{new Date(rx.createdAt).toLocaleDateString()}</p>
+                                  </div>
+                                  <div className="text-right">
+                                     <p className="text-[9px] font-black text-blue-400 uppercase">{rx.medicines?.length || 0} Meds</p>
+                                     <ChevronRight size={14} className="text-zinc-650 group-hover:translate-x-1 transition-all inline ml-1" />
+                                  </div>
                                 </div>
-                                <div className="text-right">
-                                   <p className="text-[9px] font-black text-blue-400 uppercase">{rx.medicines?.length} Meds</p>
-                                   <ChevronRight size={14} className="text-zinc-650 group-hover:translate-x-1 transition-all inline ml-1" />
-                                </div>
+                                {rx.medicines && rx.medicines.length > 0 && (
+                                  <div className="flex flex-wrap gap-1.5 pt-1 border-t border-white/5">
+                                    {rx.medicines.map((med, mIdx) => (
+                                      <button
+                                        key={mIdx}
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setAssistantMedicine(med);
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600/15 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-500/25 text-[9px] font-black uppercase tracking-wider transition-all"
+                                        title={`Inspect ${med.name} in Medicine Assistant`}
+                                      >
+                                        <Pill size={10} /> {med.name}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
                              </div>
                            )) : (
                              <div className="py-10 text-center opacity-30 font-black uppercase tracking-[0.2em] text-[10px]">No recent provisions</div>
@@ -530,36 +635,55 @@ const PatientDashboard = () => {
                      <div className="flex justify-between items-center mb-8 sm:mb-10 relative z-10"><h3 className="text-[10px] sm:text-xs font-black text-white uppercase tracking-[0.3em]">Notifications</h3><Link to="/patient/dashboard" className="text-[8px] sm:text-[10px] font-black text-blue-500 uppercase tracking-widest hover:underline">View All</Link></div>
                      <div className="space-y-6 sm:space-y-8">
                         {notifications && notifications.length > 0 ? (
-                          notifications.slice(0, 3).map((n, i) => (
-                            <div key={n.id} className="flex gap-4 sm:gap-5 group relative">
-                               <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-white/5 border border-white/5 flex items-center justify-center shrink-0 transition-transform group-hover:scale-110">
-                                  {n.type === 'info' ? <Sparkles size={18} className="sm:w-5 sm:h-5 text-blue-400" /> :
-                                   n.type === 'reminder' ? <Pill size={18} className="sm:w-5 sm:h-5 text-orange-400" /> :
-                                   <CheckCircle size={18} className="sm:w-5 sm:h-5 text-emerald-400" />}
-                               </div>
-                               <div className="text-left min-w-0">
-                                  <p className={`text-[7px] sm:text-[9px] font-black uppercase tracking-widest mb-1 ${n.type === 'info' ? 'text-blue-500' : n.type === 'reminder' ? 'text-orange-500' : 'text-emerald-500'}`}>{n.title}</p>
-                                  <p className="text-[9px] sm:text-[10px] font-bold text-zinc-400 leading-relaxed uppercase tracking-tight line-clamp-2">{n.text}</p>
-                               </div>
-                               <button onClick={() => clearNotification(n.id)} className="absolute -right-1 top-0 opacity-0 group-hover:opacity-100 transition-opacity"><X size={12} className="sm:w-3.5 sm:h-3.5 text-zinc-500 hover:text-red-500" /></button>
-                            </div>
-                          ))
+                          notifications.slice(0, 4).map((n, i) => {
+                            const nId = n._id || n.id;
+                            const isPrescription = n.type === 'prescription' || n.title?.toLowerCase().includes('prescription');
+                            return (
+                              <div key={nId || i} onClick={() => handleNotifClick(n)} className="flex gap-4 sm:gap-5 group relative cursor-pointer hover:bg-white/5 p-2 rounded-2xl transition-all">
+                                 <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl bg-white/5 border border-white/5 flex items-center justify-center shrink-0 transition-transform group-hover:scale-110">
+                                    {isPrescription ? <Pill size={18} className="sm:w-5 sm:h-5 text-emerald-400" /> :
+                                      n.type === 'appointment' || n.type === 'payment_verified' ? <Calendar size={18} className="sm:w-5 sm:h-5 text-blue-400" /> :
+                                      n.type === 'report' ? <FileText size={18} className="sm:w-5 sm:h-5 text-purple-400" /> :
+                                      (n.type === 'neural_message' || n.type === 'message') ? <MessageCircle size={18} className="sm:w-5 sm:h-5 text-indigo-400" /> :
+                                      n.type === 'reminder' ? <Clock size={18} className="sm:w-5 sm:h-5 text-orange-400" /> :
+                                      <Sparkles size={18} className="sm:w-5 sm:h-5 text-blue-400" />}
+                                 </div>
+                                 <div className="text-left min-w-0 flex-1 pr-6">
+                                    <div className="flex items-center justify-between">
+                                      <p className={`text-[7px] sm:text-[9px] font-black uppercase tracking-widest mb-1 ${isPrescription ? 'text-emerald-500' : (n.type === 'appointment' || n.type === 'payment_verified') ? 'text-blue-500' : n.type === 'report' ? 'text-purple-500' : (n.type === 'neural_message' || n.type === 'message') ? 'text-indigo-400' : n.type === 'reminder' ? 'text-orange-500' : 'text-blue-500'}`}>{n.title}</p>
+                                      {n.createdAt && (
+                                        <span className="text-[7px] text-zinc-500 font-bold uppercase">{new Date(n.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                                      )}
+                                    </div>
+                                    <p className="text-[9px] sm:text-[10px] font-bold text-zinc-400 leading-relaxed uppercase tracking-tight line-clamp-2">{n.message || n.text}</p>
+                                 </div>
+                                 <button onClick={(e) => handleClearSingleNotif(e, nId)} className="absolute -right-1 top-0 opacity-0 group-hover:opacity-100 transition-opacity p-1"><X size={12} className="sm:w-3.5 sm:h-3.5 text-zinc-500 hover:text-red-500" /></button>
+                              </div>
+                            );
+                          })
                         ) : (
                           <div className="py-8 lg:py-10 text-center opacity-20"><Bell size={32} className="sm:w-10 sm:h-10 mx-auto mb-4" /><p className="text-[8px] sm:text-[10px] font-black uppercase tracking-widest">No Alerts</p></div>
                         )}
                      </div>
-                     <button onClick={clearAllNotifications} className="mt-8 lg:mt-12 w-full py-4 sm:py-5 rounded-2xl sm:rounded-3xl bg-white/5 border border-white/5 text-[8px] sm:text-[9px] font-black text-zinc-500 uppercase tracking-widest hover:bg-white/10 hover:text-white transition-all flex items-center justify-center gap-2 sm:gap-3"><Trash2 size={12} /> Clear All</button>
+                     <button onClick={handleClearAllNotifs} className="mt-8 lg:mt-12 w-full py-4 sm:py-5 rounded-2xl sm:rounded-3xl bg-white/5 border border-white/5 text-[8px] sm:text-[9px] font-black text-zinc-500 uppercase tracking-widest hover:bg-white/10 hover:text-white transition-all flex items-center justify-center gap-2 sm:gap-3"><Trash2 size={12} /> Clear All</button>
                   </div>
                 </div>
               </div>
-
-              <div className="mt-20 shrink-0">
-                 <Footer />
-              </div>
             </div>
+          </div>
+          </div>
+
+          <div className="mt-10 shrink-0 w-full">
+            <Footer />
           </div>
         </main>
       </div>
+
+      <MedicineAssistantModal
+        isOpen={Boolean(assistantMedicine)}
+        onClose={() => setAssistantMedicine(null)}
+        prescribedMed={assistantMedicine}
+      />
     </div>
   );
 };

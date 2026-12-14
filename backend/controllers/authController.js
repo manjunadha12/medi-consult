@@ -2,12 +2,14 @@ import User from '../models/User.js';
 import PatientProfile from '../models/PatientProfile.js';
 import DoctorProfile from '../models/DoctorProfile.js';
 import TempUser from '../models/TempUser.js';
+import SessionTransfer from '../models/SessionTransfer.js';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import crypto, { randomInt, randomBytes } from 'crypto';
 import { parseUserAgent, getClientIp } from '../utils/deviceParser.js';
 import { sendSms } from '../utils/sendSms.js';
 import { sendEmail } from '../utils/sendEmail.js';
+import { getNextSequentialId } from '../utils/idGenerator.js';
 import { initializeApp, cert } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import axios from 'axios';
@@ -61,6 +63,10 @@ export const registerUserSession = (user, req) => {
     user.activeSessions = [];
   }
 
+  // Strict single-active-session policy across all roles (patient, doctor, admin):
+  // User accounts cannot hold concurrent active sessions in the database.
+  user.activeSessions = [];
+
   user.activeSessions.push({
     sessionId,
     deviceType: parsed.deviceType,
@@ -82,7 +88,11 @@ export const registerUserSession = (user, req) => {
 
 export const registerPatient = async (req, res) => {
   try {
-    const { name, email, password, phone, age, gender, applicationNumber } = req.body;
+    const {
+      name, email, password, phone, dob, age, gender,
+      bloodGroup, address, guardianName, guardianPhone,
+      profession, aadhaarNumber, applicationNumber
+    } = req.body;
 
     if (!name || !email || !password || !phone) {
       return res.status(400).json({ message: 'Missing required credentials' });
@@ -104,8 +114,7 @@ export const registerPatient = async (req, res) => {
       return res.status(400).json({ message: 'User already exists' });
     }
 
-    const patientCount = await User.countDocuments({ role: 'patient' });
-    const patientId = `PAT${1001 + patientCount}`;
+    const patientId = await getNextSequentialId('patient');
 
     const user = await User.create({
       name: cleanName,
@@ -114,14 +123,28 @@ export const registerPatient = async (req, res) => {
       phone: cleanPhone,
       role: 'patient',
       patientId,
+      dob,
+      bloodGroup,
+      address,
+      guardianName,
+      guardianPhone,
+      profession,
+      aadhaarNumber,
       applicationNumber: applicationNumber || undefined
     });
 
     await PatientProfile.create({
       userId: user._id,
       patientId,
+      dob,
       age,
-      gender
+      gender,
+      bloodGroup,
+      address,
+      guardianName,
+      guardianPhone,
+      profession,
+      aadhaarNumber
     });
 
     res.status(201).json({
@@ -293,6 +316,36 @@ export const login = async (req, res) => {
     }
 
     if (user && isMatch) {
+      // [SINGLE-ACTIVE-SESSION ENFORCEMENT ACROSS ALL ROLES (PATIENT, DOCTOR, ADMIN)]
+      const SESSION_TIMEOUT_MS = 2 * 60 * 60 * 1000; // 2 hours inactivity timeout
+      const now = Date.now();
+      const forceLogin = req.body.forceLogin === true;
+
+      // Filter out expired or stale sessions
+      user.activeSessions = (user.activeSessions || []).filter(s => {
+        const lastActiveTime = new Date(s.lastActive || s.createdAt).getTime();
+        return (now - lastActiveTime) < SESSION_TIMEOUT_MS;
+      });
+
+      // If an active session already exists and forceLogin is not requested, reject login on another device
+      if (user.activeSessions.length > 0 && !forceLogin) {
+        const activeDevice = user.activeSessions[0] || {};
+        console.warn(`[AUTH_REJECT] Single active session policy: User ${user.patientId || user.doctorId || user.adminId || user.email} already active on another device.`);
+        return res.status(409).json({
+          success: false,
+          sessionConflict: true,
+          activeDevice: {
+            deviceName: activeDevice.deviceName || 'Authorized Device',
+            deviceType: activeDevice.deviceType || 'Desktop',
+            browser: activeDevice.browser || 'Web Browser',
+            os: activeDevice.os || 'Unknown OS',
+            ip: activeDevice.ip || '127.0.0.1',
+            lastActive: activeDevice.lastActive || activeDevice.createdAt
+          },
+          message: "This account is already logged in on another device. Please log out from the existing session before logging in again."
+        });
+      }
+
       // Role synchronization: Ensure user is redirected to the correct portal regardless of tab selection
       console.log(`[AUTH] Login success for ${user.name} (${user.role}). Synchronizing redirection...`);
 
@@ -510,15 +563,7 @@ export const verifyPatientOtp = async (req, res) => {
     }
 
     // Generate unique sequential Patient ID (format: PAT1001, PAT1002...)
-    const lastPatient = await User.findOne({ role: 'patient' }).sort({ patientId: -1 });
-    let nextNum = 1001;
-    if (lastPatient && lastPatient.patientId) {
-      const match = lastPatient.patientId.match(/PAT(\d+)/);
-      if (match) {
-        nextNum = parseInt(match[1]) + 1;
-      }
-    }
-    const patientId = `PAT${nextNum}`;
+    const patientId = await getNextSequentialId('patient');
 
     const user = await User.create({
       name: tempUser.name,
@@ -703,6 +748,23 @@ export const loginVerifyOtp = async (req, res) => {
     // Clear temporary OTP fields
     user.loginOtp = undefined;
     user.loginOtpExpires = undefined;
+
+    // Single active session enforcement across all roles (patient, doctor, admin)
+    const SESSION_TIMEOUT_MS = 2 * 60 * 60 * 1000;
+    const nowTime = Date.now();
+    user.activeSessions = (user.activeSessions || []).filter(s => {
+      const lastActiveTime = new Date(s.lastActive || s.createdAt).getTime();
+      return (nowTime - lastActiveTime) < SESSION_TIMEOUT_MS;
+    });
+
+    if (user.activeSessions.length > 0) {
+      console.warn(`[AUTH_REJECT] Single active session policy: User ${user.patientId || user.doctorId || user.adminId || user.email} already active on another device.`);
+      return res.status(409).json({
+        success: false,
+        message: "This account is already logged in on another device. Please log out from the existing session before logging in again."
+      });
+    }
+
     const sessionId = registerUserSession(user, req);
     await user.save();
 
@@ -882,40 +944,78 @@ export const forgotPasswordVerifyAndReset = async (req, res) => {
 
 export const googleLogin = async (req, res) => {
   try {
-    const { idToken, role: intendedRole, additionalFields } = req.body;
+    const { idToken, accessToken, role: intendedRole, additionalFields } = req.body;
 
-    if (!idToken) {
+    if (!idToken && !accessToken) {
       return res.status(400).json({ message: 'No token provided' });
     }
 
     let googleId, email, name, picture, email_verified;
 
-    // 1. First attempt: Verify via Firebase Admin SDK
-    try {
-      const decodedToken = await getAuth().verifyIdToken(idToken);
-      googleId = decodedToken.uid;
-      email = decodedToken.email;
-      name = decodedToken.name || email.split('@')[0];
-      picture = decodedToken.picture || '';
-      email_verified = decodedToken.email_verified || false;
-    } catch (firebaseErr) {
-      console.warn("[GOOGLE_AUTH] Firebase Admin verifyIdToken skipped/failed:", firebaseErr.message);
-      // 2. Fallback attempt: Verify standard Google OAuth ID Token via Google's tokeninfo API
+    if (idToken) {
+      // 1. First attempt: Verify via Firebase Admin SDK (Web Firebase sign-in)
       try {
-        const googleRes = await axios.get(`https://oauth2.googleapis.com/tokeninfo?id_token=${idToken}`);
-        const tokenInfo = googleRes.data;
-        if (!tokenInfo || !tokenInfo.email) {
-          throw new Error("Invalid tokeninfo response from Google OAuth endpoint");
+        const decodedToken = await getAuth().verifyIdToken(idToken);
+        googleId = decodedToken.uid;
+        email = decodedToken.email;
+        name = decodedToken.name || email.split('@')[0];
+        picture = decodedToken.picture || '';
+        email_verified = decodedToken.email_verified || false;
+      } catch (firebaseErr) {
+        console.warn("[GOOGLE_AUTH] Firebase Admin verifyIdToken skipped/failed:", firebaseErr.message);
+        // 2. Fallback attempt: Verify Google OAuth ID Token (Android Capacitor GoogleAuth / GIS Web)
+        try {
+          const googleRes = await axios.get(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
+          const tokenInfo = googleRes.data;
+          if (!tokenInfo || !tokenInfo.email) {
+            throw new Error("Invalid tokeninfo response from Google OAuth endpoint");
+          }
+
+          const allowedAudiences = [
+            process.env.GOOGLE_CLIENT_ID,
+            process.env.GOOGLE_ANDROID_CLIENT_ID
+          ].filter(Boolean);
+          if (allowedAudiences.length > 0 && tokenInfo.aud && !allowedAudiences.includes(tokenInfo.aud)) {
+            throw new Error(`Token audience mismatch: ${tokenInfo.aud}`);
+          }
+
+          googleId = tokenInfo.sub || tokenInfo.user_id;
+          email = tokenInfo.email;
+          name = tokenInfo.name || email.split('@')[0];
+          picture = tokenInfo.picture || '';
+          email_verified = tokenInfo.email_verified === 'true' || tokenInfo.email_verified === true;
+        } catch (oauthErr) {
+          if (!accessToken) {
+            console.error("[GOOGLE_AUTH] Both Firebase and Google tokeninfo verification failed:", oauthErr.message);
+            return res.status(401).json({ message: `Authentication verification failed: ${oauthErr.message}` });
+          }
         }
-        googleId = tokenInfo.sub || tokenInfo.user_id;
-        email = tokenInfo.email;
-        name = tokenInfo.name || email.split('@')[0];
-        picture = tokenInfo.picture || '';
-        email_verified = tokenInfo.email_verified === 'true' || tokenInfo.email_verified === true;
-      } catch (oauthErr) {
-        console.error("[GOOGLE_AUTH] Both Firebase and Google tokeninfo verification failed.");
-        return res.status(401).json({ message: `Authentication verification failed: ${firebaseErr.message}` });
       }
+    }
+
+    // 3. Access-token fallback (if idToken was unavailable or rejected, e.g., GIS implicit flow)
+    if (!email && accessToken) {
+      try {
+        const userInfoRes = await axios.get('https://www.googleapis.com/oauth2/v3/userinfo', {
+          headers: { Authorization: `Bearer ${accessToken}` }
+        });
+        const info = userInfoRes.data;
+        if (!info || !info.email) {
+          throw new Error('Invalid userinfo response from Google');
+        }
+        googleId = info.sub;
+        email = info.email;
+        name = info.name || email.split('@')[0];
+        picture = info.picture || '';
+        email_verified = info.email_verified === true || info.email_verified === 'true';
+      } catch (accessErr) {
+        console.error("[GOOGLE_AUTH] Google accessToken userinfo failed:", accessErr.message);
+        return res.status(401).json({ message: `Google access token verification failed: ${accessErr.message}` });
+      }
+    }
+
+    if (!email) {
+      return res.status(401).json({ message: 'Unable to verify Google identity.' });
     }
 
     let user = await User.findOne({ email });
@@ -927,6 +1027,37 @@ export const googleLogin = async (req, res) => {
       if (user.role === 'admin') {
         return res.status(403).json({ message: 'Admin login via Google is not allowed. Please use Admin ID and Password.' });
       }
+
+      // [SINGLE-ACTIVE-SESSION ENFORCEMENT ACROSS ALL ROLES]
+      const SESSION_TIMEOUT_MS = 2 * 60 * 60 * 1000; // 2 hours inactivity timeout
+      const now = Date.now();
+      const forceLogin = req.body.forceLogin === true;
+
+      // Filter out expired or stale sessions
+      user.activeSessions = (user.activeSessions || []).filter(s => {
+        const lastActiveTime = new Date(s.lastActive || s.createdAt).getTime();
+        return (now - lastActiveTime) < SESSION_TIMEOUT_MS;
+      });
+
+      // If an active session already exists and forceLogin is not requested, reject login on another device
+      if (user.activeSessions.length > 0 && !forceLogin) {
+        const activeDevice = user.activeSessions[0] || {};
+        console.warn(`[AUTH_REJECT] Single active session policy: User ${user.patientId || user.doctorId || user.adminId || user.email} already active on another device.`);
+        return res.status(409).json({
+          success: false,
+          sessionConflict: true,
+          activeDevice: {
+            deviceName: activeDevice.deviceName || 'Authorized Device',
+            deviceType: activeDevice.deviceType || 'Desktop',
+            browser: activeDevice.browser || 'Web Browser',
+            os: activeDevice.os || 'Unknown OS',
+            ip: activeDevice.ip || '127.0.0.1',
+            lastActive: activeDevice.lastActive || activeDevice.createdAt
+          },
+          message: "This account is already logged in on another device. Please log out from the existing session before logging in again."
+        });
+      }
+
       // User exists, update Google info if not already set
       if (!user.googleId) {
         user.googleId = googleId;
@@ -967,9 +1098,9 @@ export const googleLogin = async (req, res) => {
       });
 
       if (role === 'patient') {
-        const patientCount = await User.countDocuments({ role: 'patient' });
-        user.patientId = `PAT${1001 + patientCount}`;
-        user.applicationNumber = `APP${new Date().getFullYear()}${String(patientCount + 1).padStart(3, '0')}`;
+        const patientId = await getNextSequentialId('patient');
+        user.patientId = patientId;
+        user.applicationNumber = `APP${new Date().getFullYear()}${patientId.replace('PAT', '')}`;
 
         await user.save();
 
@@ -979,8 +1110,8 @@ export const googleLogin = async (req, res) => {
           profilePicture: picture
         });
       } else if (role === 'doctor') {
-        const doctorCount = await User.countDocuments({ role: 'doctor' });
-        user.doctorId = `DOC${1001 + doctorCount}`;
+        const doctorId = await getNextSequentialId('doctor');
+        user.doctorId = doctorId;
 
         await user.save();
 
@@ -1120,6 +1251,11 @@ export const getActiveSessions = async (req, res) => {
       }];
       await user.save();
       req.sessionId = sessionId;
+    } else if (user.activeSessions && user.activeSessions.length > 1) {
+      // Enforce single active session policy across all roles: prune any duplicate/stale sessions
+      const current = user.activeSessions.find(s => s.sessionId === req.sessionId) || user.activeSessions[user.activeSessions.length - 1];
+      user.activeSessions = [current];
+      await user.save();
     }
 
     let hasCurrent = false;
@@ -1217,5 +1353,371 @@ export const logoutUser = async (req, res) => {
     res.json({ success: true, message: 'Logged out successfully' });
   } catch (error) {
     res.json({ success: true, message: 'Logged out' });
+  }
+};
+
+const maskEmail = (email) => {
+  if (!email || !email.includes('@')) return email || '';
+  const [user, domain] = email.split('@');
+  if (user.length <= 2) return `${user[0]}*@${domain}`;
+  return `${user.slice(0, 2)}${'*'.repeat(Math.min(user.length - 2, 5))}@${domain}`;
+};
+
+// --- SINGLE ACTIVE SESSION: REMOTE LOGOUT VIA EMAIL VERIFICATION LINK & OTP ---
+
+export const requestSessionTransfer = async (req, res) => {
+  try {
+    const { loginId, password, tab, isGoogle, idToken } = req.body;
+    let user = null;
+
+    if (isGoogle && idToken) {
+      try {
+        const decodedToken = await getAuth().verifyIdToken(idToken);
+        user = await User.findOne({ email: decodedToken.email.toLowerCase() });
+      } catch (err) {
+        try {
+          const response = await axios.get(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
+          if (response.data && response.data.email) {
+            user = await User.findOne({ email: response.data.email.toLowerCase() });
+          }
+        } catch (tokenInfoErr) {
+          try {
+            const infoRes = await axios.get('https://www.googleapis.com/oauth2/v3/userinfo', {
+              headers: { Authorization: `Bearer ${idToken}` }
+            });
+            if (infoRes.data && infoRes.data.email) {
+              user = await User.findOne({ email: infoRes.data.email.toLowerCase() });
+            }
+          } catch (_) {}
+        }
+      }
+    } else if (loginId && password) {
+      const cleanId = loginId.trim();
+      const upperId = cleanId.toUpperCase();
+      let query = {};
+      if (cleanId.includes('@')) {
+        query = { email: cleanId.toLowerCase() };
+      } else if (cleanId.toLowerCase() === 'admin' || upperId === 'ADMIN') {
+        query = {
+          $or: [
+            { role: 'admin' },
+            { adminId: 'ADM1001' },
+            { email: 'admin@mediconsult.com' }
+          ]
+        };
+      } else if (/^PAT/i.test(cleanId)) {
+        query = { patientId: upperId };
+      } else if (/^DOC/i.test(cleanId)) {
+        query = { doctorId: upperId };
+      } else if (/^ADM/i.test(cleanId)) {
+        query = { adminId: upperId };
+      } else {
+        query = {
+          $or: [
+            { email: cleanId.toLowerCase() },
+            { phone: cleanId },
+            { applicationNumber: upperId }
+          ]
+        };
+      }
+
+      user = await User.findOne(query);
+      if (!user) {
+        return res.status(401).json({ message: 'User not found in registry.' });
+      }
+      const isMatch = await user.matchPassword(password);
+      if (!isMatch) {
+        return res.status(401).json({ message: 'Invalid identity code or encryption key.' });
+      }
+    } else {
+      return res.status(400).json({ message: 'Credentials are required to request session transfer.' });
+    }
+
+    if (!user) {
+      return res.status(401).json({ message: 'Unable to verify account identity.' });
+    }
+
+    if (user.isActive === false) {
+      return res.status(403).json({ message: 'Access Denied: This account node has been blocked.' });
+    }
+
+    // Capture target device info
+    const ua = req.headers['user-agent'] || '';
+    const parsed = parseUserAgent(ua);
+    const ip = getClientIp(req);
+    const existingDevice = (user.activeSessions && user.activeSessions.length > 0) ? user.activeSessions[0] : null;
+
+    // Generate secure random verification token and 6-digit OTP
+    const transferToken = crypto.randomBytes(32).toString('hex');
+    const otp = crypto.randomInt(100000, 999999).toString();
+    const hashedOtp = await bcrypt.hash(otp, 10);
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+
+    // Invalidate any prior pending session transfer requests for this user
+    await SessionTransfer.deleteMany({ userId: user._id });
+
+    await SessionTransfer.create({
+      userId: user._id,
+      transferToken,
+      hashedOtp,
+      attempts: 0,
+      maxAttempts: 5,
+      lastOtpSentAt: new Date(),
+      expiresAt,
+      existingDevice: existingDevice ? {
+        deviceName: existingDevice.deviceName || 'Personal Device',
+        deviceType: existingDevice.deviceType || 'Desktop',
+        browser: existingDevice.browser || 'Web Browser',
+        os: existingDevice.os || 'Unknown OS',
+        lastActive: existingDevice.lastActive || existingDevice.createdAt
+      } : null,
+      targetDevice: {
+        deviceType: parsed.deviceType,
+        deviceName: parsed.deviceName,
+        browser: parsed.browser,
+        os: parsed.os,
+        ip
+      }
+    });
+
+    // Formulate the verification link
+    const clientOrigin = req.headers.origin || process.env.FRONTEND_URL || 'http://localhost:5173';
+    const verificationLink = `${clientOrigin}/verify-session-transfer?token=${transferToken}`;
+
+    console.log(`\n================== [SESSION TRANSFER DISPATCH] ==================`);
+    console.log(`User: ${user.name} (${user.email})`);
+    console.log(`Active Device: ${existingDevice?.deviceName || 'None'}`);
+    console.log(`Verification Token: ${transferToken}`);
+    console.log(`Verification Link: ${verificationLink}`);
+    console.log(`Verification OTP: ${otp}`);
+    console.log(`Expires At: ${expiresAt.toISOString()}`);
+    console.log(`=================================================================\n`);
+
+    // Dispatch email
+    await sendEmail({
+      to: user.email,
+      subject: 'Medi Consult Security: Authorize Device Switch & Remote Logout',
+      text: `Hello ${user.name},\n\nA request was made to sign in on a new device (${parsed.deviceName} - ${parsed.browser} on ${parsed.os}) and remotely log out your active session (${existingDevice?.deviceName || 'Authorized Device'}).\n\nYour 6-Digit Verification OTP is: ${otp}\n\nTo complete this verification and authorize the switch, please click this link:\n${verificationLink}\n\nThis code and link will expire in 10 minutes.\nIf you did not initiate this request, your account may be compromised. Please change your password immediately.`,
+      html: `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; background: #09090b; color: #f4f4f5; padding: 32px; border-radius: 20px; border: 1px solid #27272a;">
+          <div style="display: flex; align-items: center; margin-bottom: 24px;">
+            <div style="background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 12px; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; margin-right: 14px;">
+              <span style="font-size: 22px;">🛡️</span>
+            </div>
+            <div>
+              <h2 style="margin: 0; font-size: 18px; font-weight: 800; color: #ffffff; letter-spacing: -0.5px;">Medi Consult Clinical Security</h2>
+              <p style="margin: 3px 0 0; font-size: 11px; font-weight: 700; color: #a1a1aa; text-transform: uppercase; letter-spacing: 1px;">Single Active Session Authorization</p>
+            </div>
+          </div>
+          <p style="font-size: 14px; line-height: 1.6; color: #d4d4d8;">Hello <strong>${user.name}</strong>,</p>
+          <p style="font-size: 14px; line-height: 1.6; color: #d4d4d8;">
+            A request was initiated to sign into your account from a new device (<strong>${parsed.deviceName}</strong> &bull; ${parsed.browser}) and remotely log out your active session on <strong>${existingDevice?.deviceName || 'another device'}</strong>.
+          </p>
+          
+          <div style="background: #18181b; border: 1px solid #3f3f46; border-radius: 16px; padding: 24px; text-align: center; margin: 24px 0;">
+            <p style="margin: 0 0 10px; font-size: 11px; font-weight: 800; color: #fbbf24; text-transform: uppercase; letter-spacing: 1.5px;">Your 6-Digit Verification Code</p>
+            <div style="font-size: 36px; font-weight: 900; letter-spacing: 8px; color: #ffffff; font-family: monospace;">${otp}</div>
+            <p style="margin: 10px 0 0; font-size: 11px; color: #71717a;">Valid for 10 minutes &bull; Single-use only</p>
+          </div>
+
+          <div style="text-align: center; margin: 28px 0;">
+            <a href="${verificationLink}" style="display: inline-block; background: #2563eb; color: #ffffff; text-decoration: none; font-weight: 800; font-size: 13px; text-transform: uppercase; letter-spacing: 1px; padding: 14px 28px; border-radius: 14px; box-shadow: 0 10px 25px -5px rgba(37, 99, 235, 0.4);">
+              Open Verification Page & Authorize Switch &rarr;
+            </a>
+          </div>
+
+          <p style="font-size: 12px; line-height: 1.6; color: #71717a; border-top: 1px solid #27272a; padding-top: 18px; margin-top: 24px;">
+            Or copy and paste this verification link directly into your browser:<br/>
+            <a href="${verificationLink}" style="color: #60a5fa; word-break: break-all;">${verificationLink}</a>
+          </p>
+          <p style="font-size: 11px; color: #ef4444; margin-top: 16px;">
+            If you did not initiate this action, someone may know your credentials. Your existing device remains active and protected. Please change your password immediately.
+          </p>
+        </div>
+      `
+    });
+
+    res.json({
+      success: true,
+      message: `Security verification link and 6-digit OTP dispatched to ${maskEmail(user.email)}.`,
+      maskedEmail: maskEmail(user.email),
+      transferToken,
+      verificationLink
+    });
+  } catch (error) {
+    console.error('[REQUEST_SESSION_TRANSFER_ERROR]:', error);
+    res.status(500).json({ message: 'Failed to initiate session transfer', error: error.message });
+  }
+};
+
+export const verifySessionTransferToken = async (req, res) => {
+  try {
+    const { token } = req.query;
+    if (!token) {
+      return res.status(400).json({ success: false, message: 'Verification token is required.' });
+    }
+
+    const transfer = await SessionTransfer.findOne({ transferToken: token, isUsed: false }).populate('userId');
+    if (!transfer) {
+      return res.status(400).json({ success: false, message: 'This verification link is invalid or has already been used.' });
+    }
+
+    if (new Date() > transfer.expiresAt) {
+      return res.status(400).json({ success: false, message: 'This verification link has expired. Please initiate a new transfer from the login screen.' });
+    }
+
+    if (transfer.attempts >= transfer.maxAttempts) {
+      return res.status(400).json({ success: false, message: 'Maximum verification attempts exceeded. Please initiate a new transfer request.' });
+    }
+
+    res.json({
+      success: true,
+      maskedEmail: maskEmail(transfer.userId.email),
+      userName: transfer.userId.name,
+      userRole: transfer.userId.role,
+      existingDevice: transfer.existingDevice,
+      targetDevice: transfer.targetDevice,
+      expiresAt: transfer.expiresAt
+    });
+  } catch (error) {
+    console.error('[VERIFY_SESSION_TRANSFER_TOKEN_ERROR]:', error);
+    res.status(500).json({ success: false, message: 'Failed to validate verification token', error: error.message });
+  }
+};
+
+export const resendSessionTransferOtp = async (req, res) => {
+  try {
+    const { token } = req.body;
+    if (!token) {
+      return res.status(400).json({ message: 'Verification token is required.' });
+    }
+
+    const transfer = await SessionTransfer.findOne({ transferToken: token, isUsed: false }).populate('userId');
+    if (!transfer) {
+      return res.status(400).json({ message: 'Session transfer record not found or already verified.' });
+    }
+
+    if (new Date() > transfer.expiresAt) {
+      return res.status(400).json({ message: 'This verification link has expired. Please initiate a new request from login.' });
+    }
+
+    // Cooldown check: 60 seconds
+    const timeSinceLast = Date.now() - new Date(transfer.lastOtpSentAt).getTime();
+    if (timeSinceLast < 60 * 1000) {
+      const waitSec = Math.ceil((60000 - timeSinceLast) / 1000);
+      return res.status(429).json({ message: `Please wait ${waitSec}s before requesting a new code.` });
+    }
+
+    // Generate new 6-digit OTP
+    const otp = crypto.randomInt(100000, 999999).toString();
+    transfer.hashedOtp = await bcrypt.hash(otp, 10);
+    transfer.lastOtpSentAt = new Date();
+    transfer.attempts = 0; // Reset attempts on resend
+    await transfer.save();
+
+    console.log(`\n================== [SESSION TRANSFER OTP RESEND] ==================`);
+    console.log(`User: ${transfer.userId.name} (${transfer.userId.email})`);
+    console.log(`Resent OTP: ${otp}`);
+    console.log(`===================================================================\n`);
+
+    await sendEmail({
+      to: transfer.userId.email,
+      subject: 'Medi Consult Security: New Verification Code for Device Switch',
+      text: `Hello ${transfer.userId.name},\n\nYour new 6-Digit Verification OTP is: ${otp}\n\nValid for 10 minutes. If you did not request this, please change your password immediately.`,
+      html: `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 500px; margin: 0 auto; background: #09090b; color: #f4f4f5; padding: 28px; border-radius: 16px; border: 1px solid #27272a;">
+          <h3 style="margin: 0 0 16px; color: #ffffff;">New Verification Code</h3>
+          <p style="color: #a1a1aa; font-size: 13px;">Hello <strong>${transfer.userId.name}</strong>, here is your new 6-digit code for device switch authorization:</p>
+          <div style="background: #18181b; border: 1px solid #3f3f46; border-radius: 12px; padding: 20px; text-align: center; margin: 20px 0;">
+            <div style="font-size: 32px; font-weight: 900; letter-spacing: 8px; color: #ffffff; font-family: monospace;">${otp}</div>
+            <p style="margin: 8px 0 0; font-size: 11px; color: #71717a;">Valid for 10 minutes</p>
+          </div>
+        </div>
+      `
+    });
+
+    res.json({
+      success: true,
+      message: 'A new 6-digit OTP has been sent to your registered email.'
+    });
+  } catch (error) {
+    console.error('[RESEND_SESSION_TRANSFER_OTP_ERROR]:', error);
+    res.status(500).json({ message: 'Failed to resend verification code', error: error.message });
+  }
+};
+
+export const confirmSessionTransfer = async (req, res) => {
+  try {
+    const { token, otp } = req.body;
+    if (!token || !otp) {
+      return res.status(400).json({ message: 'Verification token and 6-digit OTP are required.' });
+    }
+
+    const transfer = await SessionTransfer.findOne({ transferToken: token, isUsed: false });
+    if (!transfer) {
+      return res.status(400).json({ message: 'Verification session not found or already verified.' });
+    }
+
+    if (new Date() > transfer.expiresAt) {
+      return res.status(400).json({ message: 'This verification session has expired. Please initiate a new request from login.' });
+    }
+
+    if (transfer.attempts >= transfer.maxAttempts) {
+      return res.status(400).json({ message: 'Maximum verification attempts exceeded. Please initiate a new transfer request from login.' });
+    }
+
+    const isMatch = await bcrypt.compare(otp.toString().trim(), transfer.hashedOtp);
+    if (!isMatch) {
+      transfer.attempts += 1;
+      await transfer.save();
+      const remaining = transfer.maxAttempts - transfer.attempts;
+      return res.status(400).json({
+        message: remaining > 0
+          ? `Invalid verification code. ${remaining} attempt(s) remaining.`
+          : 'Invalid code. Maximum attempts reached. Request cancelled.'
+      });
+    }
+
+    // OTP matched! Mark transfer as used
+    transfer.isUsed = true;
+    await transfer.save();
+
+    // Fetch user
+    const user = await User.findById(transfer.userId);
+    if (!user) {
+      return res.status(404).json({ message: 'Associated clinical user not found.' });
+    }
+
+    console.log(`[SESSION_TRANSFER_SUCCESS] Terminating old sessions for ${user.email} (${user.role}).`);
+    // 1. Immediately invalidate all existing sessions belonging to this user
+    user.activeSessions = [];
+
+    // 2. Register the new active session for this device
+    const sessionId = registerUserSession(user, req);
+    await user.save();
+
+    // 3. Issue new JWT token with the new sessionId
+    const authToken = generateToken(user._id, sessionId);
+
+    let redirectTo = `/${user.role}/dashboard`;
+    if (user.role === 'admin') redirectTo = '/admin-dashboard';
+    if (user.role === 'doctor') redirectTo = '/doc-dashboard';
+    if (user.role === 'patient') redirectTo = '/patient/dashboard';
+
+    console.log(`[SESSION_TRANSFER_COMPLETE] Device switch complete for ${user.name}. New Session: ${sessionId}. Redirecting to: ${redirectTo}`);
+
+    res.json({
+      success: true,
+      message: 'Device transfer verified successfully. Previous device has been logged out.',
+      token: authToken,
+      role: user.role,
+      name: user.name,
+      userId: user.patientId || user.doctorId || user.adminId,
+      _id: user._id,
+      redirectTo
+    });
+  } catch (error) {
+    console.error('[CONFIRM_SESSION_TRANSFER_ERROR]:', error);
+    res.status(500).json({ message: 'Failed to verify session transfer', error: error.message });
   }
 };

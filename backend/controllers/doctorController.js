@@ -12,6 +12,7 @@ import HealthLog from '../models/HealthLog.js';
 import DoctorReview from '../models/DoctorReview.js';
 import ClinicalDiagnosis from '../models/ClinicalDiagnosis.js';
 import { performInstitutionValidation } from './authController.js';
+import { createAndEmitNotification } from '../utils/notificationHelper.js';
 
 export const getDoctorProfile = async (req, res) => {
   try {
@@ -84,17 +85,26 @@ export const updateDoctorProfile = async (req, res) => {
 
 export const getDashboardSummary = async (req, res) => {
   try {
-    const doctorId = req.user.doctorId || 'DOC1001';
-    
+    const doctorId = req.user.doctorId;
+    const docMongoId = req.user._id ? req.user._id.toString() : null;
+    const matchConditions = [];
+    if (doctorId) {
+      matchConditions.push({ doctorId }, { doctorId: doctorId.toUpperCase() }, { doctorId: doctorId.toLowerCase() });
+    }
+    if (docMongoId) {
+      matchConditions.push({ doctorId: docMongoId });
+    }
+    const docQuery = matchConditions.length > 0 ? { $or: matchConditions } : {};
+
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
     const endOfToday = new Date();
     endOfToday.setHours(23, 59, 59, 999);
 
     const totalPatients = await User.countDocuments({ role: 'patient' });
-    const patientsWaiting = await Appointment.countDocuments({ doctorId, status: 'Pending' });
-    const completedToday = await Appointment.countDocuments({ doctorId, status: 'Completed', date: { $gte: startOfToday, $lte: endOfToday } });
-    const emergencyCases = await Appointment.countDocuments({ doctorId, isEmergency: true, status: { $ne: 'Completed' } });
+    const patientsWaiting = await Appointment.countDocuments({ ...docQuery, status: 'Pending' });
+    const completedToday = await Appointment.countDocuments({ ...docQuery, status: 'Completed', date: { $gte: startOfToday, $lte: endOfToday } });
+    const emergencyCases = await Appointment.countDocuments({ ...docQuery, isEmergency: true, status: { $ne: 'Completed' } });
     const reportsPending = await Report.countDocuments({});
 
     res.json({
@@ -102,7 +112,7 @@ export const getDashboardSummary = async (req, res) => {
       patientsWaiting,
       completedToday,
       emergencyCases,
-      reportsPending: reportsPending || 5
+      reportsPending: reportsPending || 0
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -111,13 +121,52 @@ export const getDashboardSummary = async (req, res) => {
 
 export const getPatientQueue = async (req, res) => {
   try {
-    const queue = [
-      { tokenNumber: 101, patientName: "Manjunadha", patientId: "PAT1001", problem: "Chronic Fatigue", priority: "High Priority", status: "Waiting" },
-      { tokenNumber: 102, patientName: "Rahul Sharma", patientId: "PAT1002", problem: "Acute Fever", priority: "Emergency", status: "Waiting" },
-      { tokenNumber: 103, patientName: "Sita Kumari", patientId: "PAT1003", problem: "Routine Checkup", priority: "Normal", status: "Waiting" }
-    ];
-    res.json(queue);
+    const docId = req.user.doctorId;
+    const docMongoId = req.user._id ? req.user._id.toString() : null;
+
+    const matchConditions = [];
+    if (docId) {
+      matchConditions.push({ doctorId: docId });
+    }
+    if (docMongoId) {
+      matchConditions.push({ doctorId: docMongoId });
+    }
+
+    if (matchConditions.length === 0) {
+      return res.json([]);
+    }
+
+    const appointments = await Appointment.find({ $or: matchConditions })
+      .sort({ date: -1, tokenNumber: 1, createdAt: -1 })
+      .lean();
+
+    const seen = new Set();
+    const enriched = await Promise.all(
+      appointments.map(async (app) => {
+        const key = app._id ? app._id.toString() : app.appointmentId;
+        if (seen.has(key)) return null;
+        seen.add(key);
+
+        const patientCond = [{ patientId: app.patientId }];
+        if (mongoose.Types.ObjectId.isValid(app.patientId)) {
+          patientCond.push({ _id: app.patientId });
+        }
+        const patient = await User.findOne({ $or: patientCond }).select('name phone').lean();
+
+        return {
+          ...app,
+          tokenNumber: app.tokenNumber || 1,
+          patientName: patient?.name || app.patientName || 'Valued Patient',
+          patientPhone: patient?.phone || '',
+          problem: app.problemDescription || 'Clinical OPD Evaluation',
+          priority: app.isEmergency ? 'Emergency' : (app.status === 'Live' ? 'Priority' : 'Normal')
+        };
+      })
+    );
+
+    res.json(enriched.filter(Boolean));
   } catch (error) {
+    console.error('[DOCTOR_PATIENT_QUEUE_ERR]:', error);
     res.status(500).json({ message: error.message });
   }
 };
@@ -238,7 +287,7 @@ export const addPrescription = async (req, res) => {
       if (med.morning) times.push("08:00");
       if (med.afternoon) times.push("13:00");
       if (med.night) times.push("20:00");
-      
+
       if (times.length === 0) {
         if (med.frequency === '1-0-1') times.push("08:00", "20:00");
         else if (med.frequency === '1-1-1') times.push("08:00", "13:00", "20:00");
@@ -260,16 +309,14 @@ export const addPrescription = async (req, res) => {
       }
     }
 
-    const patientUser = await User.findOne({ patientId });
-    if (patientUser) {
-      await Notification.create({
-        userId: patientUser._id.toString(),
-        title: "New Prescription Received",
-        message: `New Prescription Received from Dr. ${req.user.name}`,
-        type: "prescription",
-        isRead: false
-      });
-    }
+    const doctorTitle = req.user?.name ? `Dr. ${req.user.name.replace(/^Dr\.?\s*/i, '')}` : 'Doctor';
+    await createAndEmitNotification({
+      req,
+      targetId: patientId,
+      title: "New Prescription Received",
+      message: `${doctorTitle} issued a prescription (${medicines.length} medicine${medicines.length === 1 ? '' : 's'}) — ${diagnosis || 'Clinical Protocol'}.`,
+      type: "prescription"
+    });
 
     res.status(201).json({ success: true, message: "Prescription issued, tracker synchronized", prescription: newPrescription });
   } catch (error) {
@@ -337,7 +384,8 @@ export const getPublicDoctorProfile = async (req, res) => {
     const user = await User.findOne({ $or: [{ doctorId }, { applicationNumber: doctorId }], role: 'doctor' }).select('name email phone profilePic');
     if (!user) return res.status(404).json({ message: 'Doctor node not found' });
     const profile = await DoctorProfile.findOne({ userId: user._id });
-    const reviews = await DoctorReview.find({ doctorId: doctorId, status: 'Published' }).sort({ createdAt: -1 });
+    const searchDoctorIds = [doctorId, user.doctorId, user.applicationNumber, user._id.toString()].filter(Boolean).map(String);
+    const reviews = await DoctorReview.find({ doctorId: { $in: searchDoctorIds }, status: 'Published' }).sort({ createdAt: -1 });
     const avgRating = reviews.length > 0
       ? (reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length).toFixed(1)
       : 4.5;
@@ -391,7 +439,7 @@ export const getDoctorReviews = async (req, res) => {
 
     const avgRating = reviews.length > 0
       ? (reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length).toFixed(1)
-      : 4.8;
+      : '0.0';
 
     res.json({
       success: true,

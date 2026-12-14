@@ -1,8 +1,11 @@
 import Report from '../models/Report.js';
+import User from '../models/User.js';
+import Notification from '../models/Notification.js';
 import path from 'path';
 import fs from 'fs';
 import { processMedicalDocument, resolveUploadedFilePath } from '../medical-engine/index.js';
 import { dispatchToClinicalML } from '../utils/mlInferenceClient.js';
+import { createAndEmitNotification } from '../utils/notificationHelper.js';
 
 export const uploadReport = async (req, res) => {
   try {
@@ -10,13 +13,36 @@ export const uploadReport = async (req, res) => {
       return res.status(400).json({ message: 'No file uploaded' });
     }
 
-    const { patientId, category } = req.body;
+    const { patientId, category, analyzeNow } = req.body;
     const targetPatientId = patientId || req.user.userId || 'PAT1001';
 
     // Construct URL based on the actual saved location relative to project root
     const relativeUrl = req.file.path.replace(/\\/g, '/').split('/uploads/')[1];
     const __dirname = path.resolve();
     const filePath = path.join(__dirname, 'uploads', relativeUrl);
+
+    // Separate Add File from Analyze File: If analyzeNow is false, store file without triggering analysis
+    if (analyzeNow === 'false' || analyzeNow === false) {
+      const report = await Report.create({
+        patientId: targetPatientId,
+        uploadedBy: req.user._id,
+        fileName: req.file.originalname,
+        fileUrl: `/uploads/${relativeUrl}`,
+        fileType: path.extname(req.file.originalname),
+        category: category || 'General',
+        status: 'Uploaded',
+        engineVersion: '2.0.0',
+        riskLevel: 'Low',
+        auditTrail: { processedAt: new Date().toISOString(), action: 'Document Added to Archive' },
+        aiSummary: "Document uploaded to archive. Awaiting local clinical analysis."
+      });
+
+      return res.status(201).json({
+        success: true,
+        message: 'Report uploaded and saved to medical archive',
+        report
+      });
+    }
 
     // Fetch prior reports for longitudinal trend analysis
     const priorReports = await Report.find({
@@ -46,7 +72,9 @@ export const uploadReport = async (req, res) => {
           fileType: path.extname(req.file.originalname),
           category: category || (engineResult?.classifiedCategories?.[0]?.name) || 'General',
           extractedText: engineResult?.summary || '',
-          structuredResults: engineResult?.structuredResults || []
+          structuredResults: engineResult?.structuredResults || [],
+          documentType: engineResult?.documentType || '',
+          isRadiographFilm: Boolean(engineResult?.isRadiographFilm)
         });
       } catch (mlErr) {
         console.warn(`[ML_DISPATCH_WARN] ${mlErr.message}`);
@@ -62,6 +90,8 @@ export const uploadReport = async (req, res) => {
       category: category || (engineResult?.classifiedCategories?.[0]?.name) || 'General',
       status: engineResult ? 'Analyzed' : 'Pending',
       engineVersion: engineResult?.engineVersion || '2.0.0',
+      documentType: engineResult?.documentType,
+      isRadiographFilm: Boolean(engineResult?.isRadiographFilm),
       demographics: engineResult?.demographics,
       documentBadges: engineResult?.documentBadges || [],
       classifiedCategories: engineResult?.classifiedCategories || [],
@@ -72,6 +102,9 @@ export const uploadReport = async (req, res) => {
       relationshipPatterns: engineResult?.relationshipPatterns || [],
       healthTrends: engineResult?.healthTrends || {},
       metricsSummary: engineResult?.metricsSummary || {},
+      textbookCitations: engineResult?.textbookCitations || [],
+      matchedBooksCount: engineResult?.matchedBooksCount || 0,
+      totalBooksIndexed: engineResult?.totalBooksIndexed || 0,
       riskLevel: engineResult?.riskLevel || 'Low',
       abnormalValues: (engineResult?.structuredResults || []).filter(r => r.severity === 'abnormal' || r.severity === 'critical'),
       auditTrail: engineResult?.auditTrail || { processedAt: new Date().toISOString() },
@@ -103,6 +136,39 @@ export const getPatientReports = async (req, res) => {
     res.json(reports);
   } catch (error) {
     console.error(`[REPORT FETCH] Server Error: ${error.message}`);
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const getDoctorPatientReports = async (req, res) => {
+  try {
+    const docId = req.user.doctorId;
+    const docHumanId = req.user.humanId;
+    const docMongoId = req.user._id ? req.user._id.toString() : null;
+
+    const matchConditions = [];
+    if (docId) matchConditions.push({ doctorId: docId });
+    if (docHumanId) matchConditions.push({ doctorId: docHumanId });
+    if (docMongoId) matchConditions.push({ doctorId: docMongoId });
+
+    let patientIds = [];
+    if (matchConditions.length > 0) {
+      const appts = await Appointment.find({ $or: matchConditions }).select('patientId').lean();
+      patientIds = [...new Set(appts.map(a => a.patientId).filter(Boolean))];
+    }
+
+    const query = {};
+    if (patientIds.length > 0) {
+      query.$or = [
+        { patientId: { $in: patientIds } },
+        { doctorId: { $in: [docId, docHumanId, docMongoId].filter(Boolean) } }
+      ];
+    }
+
+    const reports = await Report.find(query).sort({ createdAt: -1 }).limit(50);
+    res.json(reports);
+  } catch (error) {
+    console.error(`[DOCTOR REPORTS FETCH] Error: ${error.message}`);
     res.status(500).json({ message: error.message });
   }
 };
@@ -171,7 +237,11 @@ export const processReportLocally = async (req, res) => {
 
     // Prioritize fresh ML model inference from engine
     let mlInferenceResult = engineResult?.mlInferenceResult || report.mlInferenceResult;
-    if (!mlInferenceResult || !mlInferenceResult.modelUsed || mlInferenceResult.modelUsed === 'Medi Consult Clinical Reference Engine') {
+    const isStaleOrthoOnNonRad = !engineResult?.isRadiographFilm && (
+      mlInferenceResult?.modelUsed?.includes('EfficientNet-B4') ||
+      mlInferenceResult?.clinicalCategory?.includes('Orthopedics')
+    );
+    if (!mlInferenceResult || !mlInferenceResult.modelUsed || mlInferenceResult.modelUsed === 'Medi Consult Clinical Reference Engine' || isStaleOrthoOnNonRad) {
       try {
         mlInferenceResult = await dispatchToClinicalML({
           filePath,
@@ -179,7 +249,9 @@ export const processReportLocally = async (req, res) => {
           fileType: path.extname(report.fileName || report.fileUrl || ''),
           category: report.category || (engineResult?.classifiedCategories?.[0]?.name) || 'General',
           extractedText: engineResult?.summary || '',
-          structuredResults: engineResult?.structuredResults || []
+          structuredResults: engineResult?.structuredResults || [],
+          documentType: engineResult?.documentType || '',
+          isRadiographFilm: Boolean(engineResult?.isRadiographFilm)
         });
       } catch (mlErr) {
         console.warn(`[ML_DISPATCH_WARN] ${mlErr.message}`);
@@ -191,8 +263,10 @@ export const processReportLocally = async (req, res) => {
       if (f.aiModelUsed?.includes('Gemini') || f.analyzedByEngine === 'AI_MULTIMODAL_VISION') {
         return {
           ...f,
-          aiModelUsed: 'Dataset ML Model (EfficientNet-B4 Trained on 4,148 Radiographs)',
-          analyzedByEngine: 'DATASET_ML_MODEL'
+          aiModelUsed: f.type === 'radiograph_film'
+            ? 'Dataset ML Model (EfficientNet-B4 Trained on 4,148 Radiographs)'
+            : 'Medi Consult Local Clinical Reference Engine',
+          analyzedByEngine: 'LOCAL_CLINICAL_ENGINE'
         };
       }
       return f;
@@ -201,6 +275,8 @@ export const processReportLocally = async (req, res) => {
     const updated = await Report.findByIdAndUpdate(reportId, {
       status: 'Analyzed',
       engineVersion: engineResult.engineVersion || 'v4.0',
+      documentType: engineResult.documentType,
+      isRadiographFilm: Boolean(engineResult.isRadiographFilm),
       demographics: engineResult.demographics,
       documentBadges: engineResult.documentBadges,
       classifiedCategories: engineResult.classifiedCategories,
@@ -211,6 +287,9 @@ export const processReportLocally = async (req, res) => {
       relationshipPatterns: engineResult.relationshipPatterns,
       healthTrends: engineResult.healthTrends,
       metricsSummary: engineResult.metricsSummary,
+      textbookCitations: engineResult.textbookCitations || [],
+      matchedBooksCount: engineResult.matchedBooksCount || 0,
+      totalBooksIndexed: engineResult.totalBooksIndexed || 0,
       riskLevel: engineResult.riskLevel || 'Low',
       abnormalValues: abnormalList,
       aiSummary: summaryText,
@@ -218,9 +297,22 @@ export const processReportLocally = async (req, res) => {
       mlInferenceResult: mlInferenceResult || report.mlInferenceResult
     }, { new: true });
 
+    // Send notification to patient
+    try {
+      await createAndEmitNotification({
+        req,
+        targetId: updated.patientId,
+        title: 'Medical Report Analyzed',
+        message: `Clinical ML analysis complete for ${updated.fileName}. Risk Level: ${updated.riskLevel || 'Normal'}.`,
+        type: 'report'
+      });
+    } catch (_) {}
+
     res.json({
       success: true,
       report: updated,
+      documentType: updated.documentType || engineResult.documentType,
+      isRadiographFilm: Boolean(updated.isRadiographFilm ?? engineResult.isRadiographFilm),
       mlInferenceResult: updated.mlInferenceResult || mlInferenceResult || report.mlInferenceResult,
       ...engineResult,
       name: engineResult.demographics?.patientName || report.patientName || 'Patient',
@@ -235,12 +327,18 @@ export const processReportLocally = async (req, res) => {
       _executedEngine: 'local',
       abnormalValues: structuredResults.map(r => ({
         test: r?.testName || r?.test || 'Parameter',
+        code: r?.code,
+        testId: r?.testId,
+        value: r?.value,
+        unit: r?.unit,
         result: `${r?.value || ''} ${r?.unit || ''}`.trim(),
         status: r?.evaluatedStatus || r?.status || 'Reported',
         referenceRange: r?.referenceRange || 'N/A',
         source: r?.source || 'Local Engine',
         confidence: r?.confidence || 90,
         confidenceLabel: r?.confidenceLabel || 'High',
+        needsVerification: r?.needsVerification,
+        plausibilityWarning: r?.plausibilityWarning,
         severity: r?.severity || 'normal'
       }))
     });

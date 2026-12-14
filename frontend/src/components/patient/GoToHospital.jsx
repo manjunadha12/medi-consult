@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Navbar from '../common/Navbar';
+import ClinicalDatePicker from '../common/ClinicalDatePicker';
 import useStore from '../../store/useStore';
 import api from '../../utils/api';
 import {
@@ -727,12 +728,11 @@ const GoToHospital = () => {
                             Starting from Tomorrow
                           </span>
                         </div>
-                        <input
-                          type="date"
+                        <ClinicalDatePicker
                           required
                           min={tomorrowStr}
                           value={formData.appointmentDate}
-                          onChange={(e) => setFormData({ ...formData, appointmentDate: e.target.value })}
+                          onChange={(val) => setFormData({ ...formData, appointmentDate: val })}
                           className={`w-full p-4 rounded-2xl font-black text-sm outline-none border transition-all ${
                             theme === 'dark' ? 'bg-zinc-900 border-white/10 text-white focus:border-blue-500' : 'bg-slate-50 border-slate-200'
                           }`}

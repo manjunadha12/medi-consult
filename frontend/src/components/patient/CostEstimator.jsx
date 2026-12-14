@@ -157,8 +157,15 @@ const CostEstimator = () => {
                             </div>
                           ))
                         ) : (
-                          <div className="p-6 text-center">
-                            <p className="text-xs font-black text-slate-400 uppercase tracking-widest">No matching procedures</p>
+                          <div
+                            onClick={() => toggleTreatment({ name: searchTerm.trim(), details: `Custom clinical procedure: ${searchTerm.trim()}` })}
+                            className={`p-6 cursor-pointer transition-all flex items-center justify-between ${theme === 'dark' ? 'hover:bg-zinc-800' : 'hover:bg-slate-50'}`}
+                          >
+                            <div>
+                              <p className={`font-black text-xs uppercase ${theme === 'dark' ? 'text-blue-400' : 'text-blue-600'}`}>Add "{searchTerm.trim()}"</p>
+                              <p className="text-[10px] text-slate-400 font-medium mt-1">Estimate custom medical procedure or test</p>
+                            </div>
+                            <Plus size={18} className="text-blue-500" />
                           </div>
                         )}
                       </div>
@@ -191,11 +198,12 @@ const CostEstimator = () => {
                     <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Facility Tier</label>
                     <select
                       className={`w-full p-5 border rounded-[20px] outline-none font-black text-xs transition-all ${theme === 'dark' ? 'bg-zinc-900 border-zinc-800 text-white' : 'bg-slate-50 border-slate-200 text-slate-800'}`}
+                      value={formData.hospitalType}
                       onChange={(e) => setFormData({...formData, hospitalType: e.target.value})}
                     >
-                      <option>Government</option>
-                      <option>Private</option>
-                      <option>Multi-speciality</option>
+                      <option value="Government">Government</option>
+                      <option value="Private">Private</option>
+                      <option value="Multi-speciality">Multi-speciality</option>
                     </select>
                   </div>
                 </div>
@@ -205,17 +213,19 @@ const CostEstimator = () => {
                     <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Accommodation</label>
                     <select
                       className={`w-full p-5 border rounded-[20px] outline-none font-black text-xs transition-all ${theme === 'dark' ? 'bg-zinc-900 border-zinc-800 text-white' : 'bg-slate-50 border-slate-200 text-slate-800'}`}
+                      value={formData.roomType}
                       onChange={(e) => setFormData({...formData, roomType: e.target.value})}
                     >
-                      <option>General Ward</option>
-                      <option>Semi-Private</option>
-                      <option>Private AC</option>
+                      <option value="General Ward">General Ward</option>
+                      <option value="Semi-Private">Semi-Private</option>
+                      <option value="Private AC">Private AC</option>
                     </select>
                   </div>
                   <div className="space-y-3">
                     <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest ml-1">Insurance Sync</label>
                     <select
                       className={`w-full p-5 border rounded-[20px] outline-none font-black text-xs transition-all ${theme === 'dark' ? 'bg-zinc-900 border-zinc-800 text-white' : 'bg-slate-50 border-slate-200 text-slate-800'}`}
+                      value={formData.insurance}
                       onChange={(e) => setFormData({...formData, insurance: e.target.value})}
                     >
                       <option value="No">No Coverage</option>

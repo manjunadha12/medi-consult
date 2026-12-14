@@ -39,6 +39,47 @@ const ConsultationDetails = () => {
   });
   const [submittingComplaint, setSubmittingComplaint] = useState(false);
 
+  // Prevent accidental backspace navigation outside inputs
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === 'Backspace') {
+        const target = e.target;
+        const isEditable = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+        if (!isEditable) {
+          e.preventDefault();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  const handleBack = () => {
+    if (window.history.length > 1) {
+      navigate(-1);
+    } else {
+      navigate(user?.role === 'patient' ? '/patient/dashboard' : '/doc-dashboard');
+    }
+  };
+
+  const handleScheduleNew = () => {
+    if (user?.role === 'patient' && appt) {
+      const doctorData = {
+        id: appt.doctorId?._id || appt.doctorId,
+        doctorId: appt.doctorId?.doctorId || appt.doctorId?._id || appt.doctorId,
+        name: appt.doctorName || 'Specialist',
+        specialization: appt.specialization || appt.department || 'General Medicine',
+        department: appt.department || appt.specialization || 'General Medicine',
+        hospitalName: appt.hospitalName || 'Medi Consult Medical Centre',
+        fee: appt.fee || 500,
+        consultationFee: appt.fee || 500
+      };
+      navigate('/patient/book-op', { state: { doctor: doctorData } });
+    } else {
+      navigate(user?.role === 'patient' ? '/patient/doctor-search' : '/doctor/queue');
+    }
+  };
+
   const fetchComplaints = async (apptId) => {
     if (!apptId) return;
     try {
@@ -259,7 +300,7 @@ const ConsultationDetails = () => {
               <div className="text-left space-y-2">
                 <div className="flex items-center gap-3">
                   <button
-                    onClick={() => navigate(-1)}
+                    onClick={handleBack}
                     className="p-2.5 bg-white/5 border border-white/10 rounded-2xl hover:bg-blue-600 hover:text-white transition-all shadow-sm flex items-center justify-center group"
                     title="Go Back"
                   >
@@ -397,7 +438,7 @@ const ConsultationDetails = () => {
                         <span className="text-[9px] font-black text-zinc-400 uppercase tracking-widest">Token Sequence</span>
                       </div>
                       <span className="text-xs font-mono font-black text-cyan-400">
-                        #{appt.tokenNumber || '101'}
+                        #{String(appt.tokenNumber || '1').padStart(3, '0')}
                       </span>
                     </div>
                   </div>
@@ -417,105 +458,180 @@ const ConsultationDetails = () => {
               {/* Right Column: Main Configuration & Clinical Archive */}
               <div className="lg:col-span-2 space-y-8">
                 
-                {/* Session Configuration Card */}
-                <div className={`p-8 sm:p-10 rounded-[44px] border shadow-2xl relative overflow-hidden transition-all duration-500 ${
-                  theme === 'dark' ? 'bg-gradient-to-b from-zinc-900/90 to-zinc-950/90 border-white/10' : 'bg-white border-slate-200'
-                }`}>
-                  <div className="flex items-center justify-between mb-8">
-                    <h3 className="text-xs font-black uppercase tracking-[0.3em] text-blue-500 flex items-center gap-3">
-                      <Zap size={18} className="text-blue-500 animate-pulse" /> Session Configuration
-                    </h3>
-                    <span className="text-[9px] font-bold text-zinc-500 uppercase tracking-widest">
-                      Encrypted End-to-End
-                    </span>
-                  </div>
-
-                  {/* Scheduled Date & Sync Time */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5 mb-8">
-                    <div className="p-6 bg-white/5 border border-white/10 rounded-[30px] group hover:border-emerald-500/30 transition-all">
-                      <p className="text-[9px] font-black text-zinc-400 uppercase mb-2 tracking-widest flex items-center gap-2">
-                        <Calendar size={14} className="text-emerald-500" /> Scheduled Date
-                      </p>
-                      <p className={`text-xl sm:text-2xl font-black tracking-tight ${theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
-                        {apptDateObj.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
-                      </p>
-                      <div className="mt-3 flex items-center gap-2">
-                        {isPast ? (
-                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[8px] font-black uppercase tracking-wider bg-amber-500/15 text-amber-400 border border-amber-500/30">
-                            <Clock size={10} /> Session Date Passed
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[8px] font-black uppercase tracking-wider bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                            <CheckCircle size={10} /> Scheduled & Active
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="p-6 bg-white/5 border border-white/10 rounded-[30px] group hover:border-amber-500/30 transition-all">
-                      <p className="text-[9px] font-black text-zinc-400 uppercase mb-2 tracking-widest flex items-center gap-2">
-                        <Clock size={14} className="text-amber-500" /> Synchronization Time
-                      </p>
-                      <p className={`text-xl sm:text-2xl font-black tracking-tight ${theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
-                        {appt.scheduledVideoTime || appt.time || '09:00 AM'}
-                      </p>
-                      <p className="text-[8px] font-bold text-zinc-500 uppercase tracking-widest mt-3">
-                        Indian Standard Time (IST)
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Meeting Node ID & Passkey */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5 mb-8">
-                    <div className="p-5 bg-white/5 border border-white/10 rounded-[28px] flex items-center justify-between group hover:border-blue-500/30 transition-all">
-                      <div className="overflow-hidden pr-2">
-                        <p className="text-[8px] font-black text-zinc-400 uppercase mb-1 tracking-widest">Meeting Node ID</p>
-                        <p className="text-lg font-mono font-black text-white uppercase tracking-wider truncate">
-                          {resolvedMeetingId}
-                        </p>
-                      </div>
-                      <button
-                        onClick={() => copyToClipboard(resolvedMeetingId, 'id')}
-                        className="p-2.5 rounded-xl bg-blue-600/10 hover:bg-blue-600 text-blue-400 hover:text-white transition-all border border-blue-500/20 shrink-0"
-                        title="Copy Meeting ID"
-                      >
-                        {copiedId ? <Check size={16} className="text-emerald-400" /> : <Copy size={16} />}
-                      </button>
-                    </div>
-
-                    <div className="p-5 bg-white/5 border border-white/10 rounded-[28px] flex items-center justify-between group hover:border-purple-500/30 transition-all">
-                      <div className="overflow-hidden pr-2">
-                        <p className="text-[8px] font-black text-zinc-400 uppercase mb-1 tracking-widest">Access Passkey</p>
-                        <p className="text-lg font-mono font-black text-white tracking-[0.25em] truncate">
-                          {resolvedPasskey}
-                        </p>
-                      </div>
-                      <button
-                        onClick={() => copyToClipboard(resolvedPasskey, 'key')}
-                        className="p-2.5 rounded-xl bg-purple-600/10 hover:bg-purple-600 text-purple-400 hover:text-white transition-all border border-purple-500/20 shrink-0"
-                        title="Copy Access Passkey"
-                      >
-                        {copiedKey ? <Check size={16} className="text-emerald-400" /> : <Copy size={16} />}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Clinical Instruction Callout */}
-                  <div className={`p-6 sm:p-7 rounded-[32px] border flex gap-5 items-start transition-all mb-8 ${
-                    theme === 'dark' ? 'bg-blue-600/10 border-blue-500/20' : 'bg-blue-50 border-blue-200'
+                {/* Session Configuration / Verification Status Card */}
+                {appt.paymentStatus !== 'Paid' ? (
+                  <div className={`p-8 sm:p-10 rounded-[44px] border shadow-2xl relative overflow-hidden transition-all duration-500 ${
+                    theme === 'dark' ? 'bg-gradient-to-b from-zinc-900/90 to-zinc-950/90 border-amber-500/20' : 'bg-white border-amber-200'
                   }`}>
-                    <div className="w-11 h-11 rounded-2xl bg-blue-600/20 flex items-center justify-center text-blue-400 shrink-0 border border-blue-500/30">
-                      <Activity size={22} />
+                    {/* Amber Ambient Glow */}
+                    <div className="absolute top-0 right-0 w-44 h-44 bg-amber-500/10 rounded-full -mr-16 -mt-16 blur-3xl pointer-events-none"></div>
+
+                    <div className="flex items-center justify-between mb-8 pb-4 border-b border-white/5">
+                      <div className="flex items-center gap-3">
+                        <div className="w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
+                          <Clock size={20} className="animate-spin" />
+                        </div>
+                        <div>
+                          <h3 className="text-xs font-black uppercase tracking-[0.25em] text-amber-400">
+                            Payment Verification In Progress
+                          </h3>
+                          <p className="text-[9px] text-zinc-500 font-bold uppercase tracking-widest mt-0.5">
+                            Institutional Ledger Reconciliation Pending
+                          </p>
+                        </div>
+                      </div>
+                      <span className="px-3.5 py-1.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                        {appt.paymentStatus === 'Verifying' ? 'Verifying Screenshot' : 'Payment Awaiting Audit'}
+                      </span>
                     </div>
-                    <div className="text-left space-y-1">
-                      <p className="text-[10px] font-black text-blue-400 uppercase tracking-widest">Clinical Instruction Node</p>
-                      <p className={`text-xs sm:text-sm font-medium leading-relaxed ${theme === 'dark' ? 'text-zinc-300' : 'text-slate-700'}`}>
-                        {isPast
-                          ? `This consultation timestamp (${apptDateObj.toLocaleDateString()}) has concluded. You can schedule a new active session with ${partnerName} below.`
-                          : "Please ensure you are in a quiet, well-lit environment for the diagnostic consultation. Keep your radiological records and physical reports ready if requested by the specialist."}
-                      </p>
+
+                    <div className="p-6 sm:p-7 bg-white/5 border border-white/10 rounded-[32px] space-y-5 mb-8">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pb-5 border-b border-white/5">
+                        <div>
+                          <p className="text-[8px] font-black uppercase tracking-widest text-zinc-500">Submitted UTR / Transaction</p>
+                          <p className="text-sm font-mono font-black text-white mt-1 uppercase tracking-wider">
+                            {appt.transactionId || 'Awaiting Upload'}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[8px] font-black uppercase tracking-widest text-zinc-500">Consultation Fee</p>
+                          <p className="text-sm font-black text-emerald-400 mt-1">₹{appt.fee || 300}</p>
+                        </div>
+                        <div>
+                          <p className="text-[8px] font-black uppercase tracking-widest text-zinc-500">Service Category</p>
+                          <p className="text-sm font-black text-blue-400 mt-1">{appt.consultationType || 'Video'} OP</p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-start gap-4 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-300">
+                        <AlertCircle size={22} className="shrink-0 mt-0.5 text-amber-400" />
+                        <div className="text-left space-y-1">
+                          <p className="text-[10px] font-black uppercase tracking-widest text-amber-400">Schedule Unlocking Notice</p>
+                          <p className="text-xs font-medium leading-relaxed text-zinc-300">
+                            Your consultation schedule, meeting room passkey, and clinical arena will be unlocked immediately once administration verifies your payment screenshot in the Financial Reconciliation node. You will also receive an automated confirmation message containing your meeting time, date, and room code.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row gap-4">
+                      <button
+                        onClick={() => fetchDetails()}
+                        disabled={refreshing}
+                        className="flex-1 py-4 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-black text-[10px] uppercase tracking-widest transition-all shadow-lg shadow-blue-600/30 flex items-center justify-center gap-2"
+                      >
+                        <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
+                        Check Verification Status
+                      </button>
+                      {isPatient && (
+                        <button
+                          onClick={() => navigate('/patient/bills')}
+                          className="py-4 px-6 rounded-2xl bg-white/5 hover:bg-white/10 text-zinc-400 hover:text-white font-black text-[10px] uppercase tracking-widest transition-all border border-white/10 flex items-center justify-center gap-2"
+                        >
+                          <CreditCard size={14} /> View Billing Registry
+                        </button>
+                      )}
                     </div>
                   </div>
+                ) : (
+                  <div className={`p-8 sm:p-10 rounded-[44px] border shadow-2xl relative overflow-hidden transition-all duration-500 ${
+                    theme === 'dark' ? 'bg-gradient-to-b from-zinc-900/90 to-zinc-950/90 border-white/10' : 'bg-white border-slate-200'
+                  }`}>
+                    <div className="flex items-center justify-between mb-8">
+                      <h3 className="text-xs font-black uppercase tracking-[0.3em] text-blue-500 flex items-center gap-3">
+                        <Zap size={18} className="text-blue-500 animate-pulse" /> Session Configuration
+                      </h3>
+                      <span className="text-[9px] font-bold text-zinc-500 uppercase tracking-widest">
+                        Encrypted End-to-End
+                      </span>
+                    </div>
+
+                    {/* Scheduled Date & Sync Time */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-5 mb-8">
+                      <div className="p-6 bg-white/5 border border-white/10 rounded-[30px] group hover:border-emerald-500/30 transition-all">
+                        <p className="text-[9px] font-black text-zinc-400 uppercase mb-2 tracking-widest flex items-center gap-2">
+                          <Calendar size={14} className="text-emerald-500" /> Scheduled Date
+                        </p>
+                        <p className={`text-xl sm:text-2xl font-black tracking-tight ${theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
+                          {apptDateObj.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
+                        </p>
+                        <div className="mt-3 flex items-center gap-2">
+                          {isPast ? (
+                            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[8px] font-black uppercase tracking-wider bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                              <Clock size={10} /> Session Date Passed
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[8px] font-black uppercase tracking-wider bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                              <CheckCircle size={10} /> Scheduled & Active
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="p-6 bg-white/5 border border-white/10 rounded-[30px] group hover:border-amber-500/30 transition-all">
+                        <p className="text-[9px] font-black text-zinc-400 uppercase mb-2 tracking-widest flex items-center gap-2">
+                          <Clock size={14} className="text-amber-500" /> Synchronization Time
+                        </p>
+                        <p className={`text-xl sm:text-2xl font-black tracking-tight ${theme === 'dark' ? 'text-white' : 'text-slate-900'}`}>
+                          {appt.scheduledVideoTime || appt.time || '09:00 AM'}
+                        </p>
+                        <p className="text-[8px] font-bold text-zinc-500 uppercase tracking-widest mt-3">
+                          Indian Standard Time (IST)
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Meeting Node ID & Passkey */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-5 mb-8">
+                      <div className="p-5 bg-white/5 border border-white/10 rounded-[28px] flex items-center justify-between group hover:border-blue-500/30 transition-all">
+                        <div className="overflow-hidden pr-2">
+                          <p className="text-[8px] font-black text-zinc-400 uppercase mb-1 tracking-widest">Meeting Node ID (Room)</p>
+                          <p className="text-lg font-mono font-black text-white uppercase tracking-wider truncate">
+                            {appt.roomCode || resolvedMeetingId}
+                          </p>
+                        </div>
+                        <button
+                          onClick={() => copyToClipboard(appt.roomCode || resolvedMeetingId, 'id')}
+                          className="p-2.5 rounded-xl bg-blue-600/10 hover:bg-blue-600 text-blue-400 hover:text-white transition-all border border-blue-500/20 shrink-0"
+                          title="Copy Meeting ID / Room Code"
+                        >
+                          {copiedId ? <Check size={16} className="text-emerald-400" /> : <Copy size={16} />}
+                        </button>
+                      </div>
+
+                      <div className="p-5 bg-white/5 border border-white/10 rounded-[28px] flex items-center justify-between group hover:border-purple-500/30 transition-all">
+                        <div className="overflow-hidden pr-2">
+                          <p className="text-[8px] font-black text-zinc-400 uppercase mb-1 tracking-widest">Access Passkey</p>
+                          <p className="text-lg font-mono font-black text-white tracking-[0.25em] truncate">
+                            {resolvedPasskey}
+                          </p>
+                        </div>
+                        <button
+                          onClick={() => copyToClipboard(resolvedPasskey, 'key')}
+                          className="p-2.5 rounded-xl bg-purple-600/10 hover:bg-purple-600 text-purple-400 hover:text-white transition-all border border-purple-500/20 shrink-0"
+                          title="Copy Access Passkey"
+                        >
+                          {copiedKey ? <Check size={16} className="text-emerald-400" /> : <Copy size={16} />}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Clinical Instruction Callout */}
+                    <div className={`p-6 sm:p-7 rounded-[32px] border flex gap-5 items-start transition-all mb-8 ${
+                      theme === 'dark' ? 'bg-blue-600/10 border-blue-500/20' : 'bg-blue-50 border-blue-200'
+                    }`}>
+                      <div className="w-11 h-11 rounded-2xl bg-blue-600/20 flex items-center justify-center text-blue-400 shrink-0 border border-blue-500/30">
+                        <Activity size={22} />
+                      </div>
+                      <div className="text-left space-y-1">
+                        <p className="text-[10px] font-black text-blue-400 uppercase tracking-widest">Clinical Instruction Node</p>
+                        <p className={`text-xs sm:text-sm font-medium leading-relaxed ${theme === 'dark' ? 'text-zinc-300' : 'text-slate-700'}`}>
+                          {isPast
+                            ? `This consultation timestamp (${apptDateObj.toLocaleDateString()}) has concluded. You can schedule a new active session with ${partnerName} below.`
+                            : "Please ensure you are in a quiet, well-lit environment for the diagnostic consultation. Keep your radiological records and physical reports ready if requested by the specialist."}
+                        </p>
+                      </div>
+                    </div>
 
                     {/* Action Buttons */}
                     <div className="space-y-3">
@@ -528,7 +644,7 @@ const ConsultationDetails = () => {
                             <Star size={20} fill="currentColor" /> Write Specialist Review
                           </button>
                           <button
-                            onClick={() => navigate('/patient/doctor-search')}
+                            onClick={handleScheduleNew}
                             className="w-full py-4 rounded-[28px] font-black text-[10px] uppercase tracking-[0.25em] transition-all bg-white/5 hover:bg-white/10 text-zinc-300 border border-white/10 flex items-center justify-center gap-3"
                           >
                             <Calendar size={16} /> Schedule Follow-up Session
@@ -537,7 +653,7 @@ const ConsultationDetails = () => {
                       ) : isPast ? (
                         <div className="space-y-3">
                           <button
-                            onClick={() => navigate(isPatient ? '/patient/doctor-search' : '/doctor/queue')}
+                            onClick={handleScheduleNew}
                             className="w-full py-5 rounded-[28px] font-black text-xs uppercase tracking-[0.3em] transition-all shadow-2xl flex items-center justify-center gap-4 active:scale-95 bg-blue-600 hover:bg-blue-700 text-white shadow-blue-600/30"
                           >
                             <Calendar size={20} /> {isPatient ? 'Schedule New Consultation' : 'Return to Patient Queue'}
@@ -630,6 +746,7 @@ const ConsultationDetails = () => {
                       </button>
                     </div>
                 </div>
+                )}
 
                 {/* Patient Clinical Archive (Interactive Clickable Node) */}
                 <div className={`p-8 sm:p-10 rounded-[44px] border shadow-2xl transition-all duration-500 ${

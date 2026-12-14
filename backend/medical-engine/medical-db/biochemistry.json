@@ -7,7 +7,7 @@
       "id": "fasting_glucose",
       "code": "MET_GLU_FAST",
       "canonicalName": "Fasting Blood Glucose",
-      "aliases": ["fasting blood glucose", "fasting blood sugar", "fbs", "glucose fasting", "sugar fasting"],
+      "aliases": ["fasting blood glucose", "fasting glucose", "fasting blood sugar", "fbs", "glucose fasting", "sugar fasting", "blood glucose fasting"],
       "unit": "mg/dL",
       "category": "Biochemistry & Metabolic Panels",
       "categoryId": "biochemistry",
@@ -46,13 +46,13 @@
     {
       "id": "blood_urea",
       "code": "REN_UREA",
-      "canonicalName": "Blood Urea",
-      "aliases": ["blood urea", "urea", "serum urea", "bun", "blood urea nitrogen"],
+      "canonicalName": "Blood Urea Nitrogen (BUN)",
+      "aliases": ["blood urea", "urea", "serum urea", "bun", "blood urea nitrogen", "urea nitrogen", "urea nitrogen (bun)"],
       "unit": "mg/dL",
       "category": "Biochemistry & Metabolic Panels",
       "categoryId": "biochemistry",
       "categoryIcon": "🧪",
-      "ranges": { "standard": { "min": 15, "max": 40, "unit": "mg/dL" } },
+      "ranges": { "standard": { "min": 7, "max": 20, "unit": "mg/dL" } },
       "plausibilityRange": { "min": 5, "max": 250 }
     },
     {
@@ -148,6 +148,66 @@
       "categoryId": "biochemistry",
       "categoryIcon": "🧪",
       "ranges": { "standard": { "min": 44, "max": 147, "unit": "U/L" } }
+    },
+    {
+      "id": "serum_sodium",
+      "code": "ELEC_NA",
+      "canonicalName": "Sodium",
+      "aliases": ["sodium", "serum sodium", "s.sodium", "na", "na+"],
+      "unit": "mmol/L",
+      "category": "Biochemistry & Metabolic Panels",
+      "categoryId": "biochemistry",
+      "categoryIcon": "🧪",
+      "ranges": { "standard": { "min": 135, "max": 145, "unit": "mmol/L" } },
+      "plausibilityRange": { "min": 100, "max": 180 }
+    },
+    {
+      "id": "serum_potassium",
+      "code": "ELEC_K",
+      "canonicalName": "Potassium",
+      "aliases": ["potassium", "serum potassium", "s.potassium", "k", "k+"],
+      "unit": "mmol/L",
+      "category": "Biochemistry & Metabolic Panels",
+      "categoryId": "biochemistry",
+      "categoryIcon": "🧪",
+      "ranges": { "standard": { "min": 3.5, "max": 5.1, "unit": "mmol/L" } },
+      "plausibilityRange": { "min": 1.5, "max": 10.0 }
+    },
+    {
+      "id": "serum_chloride",
+      "code": "ELEC_CL",
+      "canonicalName": "Chloride",
+      "aliases": ["chloride", "serum chloride", "s.chloride", "cl", "cl-"],
+      "unit": "mmol/L",
+      "category": "Biochemistry & Metabolic Panels",
+      "categoryId": "biochemistry",
+      "categoryIcon": "🧪",
+      "ranges": { "standard": { "min": 98, "max": 107, "unit": "mmol/L" } },
+      "plausibilityRange": { "min": 70, "max": 140 }
+    },
+    {
+      "id": "serum_bicarbonate",
+      "code": "ELEC_BICARB",
+      "canonicalName": "Bicarbonate (CO2)",
+      "aliases": ["bicarbonate", "serum bicarbonate", "bicarbonate (co2)", "bicarbonate (co", "bicarbonate (con)", "co2", "total co2", "hco3"],
+      "unit": "mmol/L",
+      "category": "Biochemistry & Metabolic Panels",
+      "categoryId": "biochemistry",
+      "categoryIcon": "🧪",
+      "ranges": { "standard": { "min": 22, "max": 29, "unit": "mmol/L" } },
+      "plausibilityRange": { "min": 5, "max": 50 }
+    },
+    {
+      "id": "serum_calcium",
+      "code": "MIN_CALCIUM",
+      "canonicalName": "Calcium, Total",
+      "aliases": ["calcium, total", "calcium", "total calcium", "serum calcium", "s.calcium", "ca"],
+      "unit": "mg/dL",
+      "category": "Biochemistry & Metabolic Panels",
+      "categoryId": "biochemistry",
+      "categoryIcon": "🧪",
+      "ranges": { "standard": { "min": 8.6, "max": 10.2, "unit": "mg/dL" } },
+      "plausibilityRange": { "min": 4.0, "max": 18.0 }
     }
   ]
 }

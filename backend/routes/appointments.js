@@ -10,7 +10,6 @@ import {
   acceptAppointment,
   getPatientSummary,
   updatePaymentStatus,
-  verifyRazorpayPayment,
   startConsultation,
   endConsultation,
   generateManualToken,
@@ -32,7 +31,7 @@ router.get('/patient-list', getPatientAppointments);
 router.get('/patient-summary', getPatientSummary);
 router.get('/global-queue', getGlobalQueue);
 router.post('/generate-manual', generateManualToken);
-router.post('/verify-razorpay', verifyRazorpayPayment);
+router.post('/verify-razorpay',);
 router.post('/share-opinion', shareOpinion);
 router.post('/request-second-opinion', requestSecondOpinion);
 

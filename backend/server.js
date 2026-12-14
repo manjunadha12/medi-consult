@@ -14,6 +14,8 @@ import { fileURLToPath } from 'url';
 import { createServer as createHttpServer } from 'http';
 import { createServer as createHttpsServer } from 'https';
 import fs from 'fs';
+import net from 'net';
+import { spawn } from 'child_process';
 import { Server } from 'socket.io';
 
 import authRoutes from './routes/auth.js';
@@ -28,7 +30,7 @@ import appointmentRoutes from './routes/appointments.js';
 import referralRoutes from './routes/referrals.js';
 import chatRoutes from './routes/chat.js';
 import diagnosisRoutes from './routes/diagnosis.js';
-import offlineAppointmentRoutes from './routes/offlineAppointments.js';
+import notificationRoutes from './routes/notifications.js';
 import { standardLimiter } from './middleware/rateLimit.js';
 import { ssrfShield } from './middleware/ssrfShield.js';
 import { institutionalLogger } from './middleware/institutionalLogger.js';
@@ -74,17 +76,36 @@ if (fs.existsSync(sslPath.key) && fs.existsSync(sslPath.cert)) {
 }
 
 const io = new Server(httpServer, {
+  allowEIO3: true,
   cors: {
-    origin: "*",
-    methods: ["GET", "POST"]
+    origin: (origin, callback) => callback(null, true),
+    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    credentials: true
   }
 });
+app.set('io', io);
 
 const allowedOrigins = [
   'http://localhost:5173',
   'https://localhost:5173',
   'http://127.0.0.1:5173',
   'https://127.0.0.1:5173',
+  'http://10.233.229.15:5173',
+  'https://10.233.229.15:5173',
+  'http://10.233.229.15:5001',
+  'http://10.233.229.15:5000',
+  'http://172.25.90.214:5173',
+  'https://172.25.90.214:5173',
+  'http://172.25.90.214:5001',
+  'http://172.25.90.214:5000',
+  'http://192.168.1.11:5173',
+  'https://192.168.1.11:5173',
+  'http://192.168.1.11:5001',
+  'http://192.168.1.11:5000',
+  'http://192.168.1.13:5173',
+  'https://192.168.1.13:5173',
+  'http://192.168.1.13:5001',
+  'http://192.168.1.13:5000',
   'http://172.20.10.7:5173',
   'https://172.20.10.7:5173',
   'http://172.20.10.7:5001',
@@ -98,6 +119,7 @@ const allowedOrigins = [
   'http://192.168.1.7:5001',
   'http://192.168.1.7:5000',
   'http://192.168.1.3:5173',
+  'http://192.168.1.4:5173',
   'https://192.168.1.4:5173',
   'http://192.168.1.4:5001',
   'http://192.168.1.4:5000',
@@ -171,12 +193,12 @@ app.get('/api/', (req, res) => res.json({ status: 'online', message: 'MediConsul
 app.use(helmet.contentSecurityPolicy({
   directives: {
     defaultSrc: ["'self'"],
-    scriptSrc: ["'self'", "'unsafe-inline'", "https://checkout.razorpay.com"],
-    connectSrc: ["'self'", "https://api.openrouter.ai", "https://api.razorpay.com"],
-    imgSrc: ["'self'", "data:", "https://images.unsplash.com", "https://*.razorpay.com"],
+    scriptSrc: ["'self'", "'unsafe-inline'"],
+    connectSrc: ["'self'", "https://api.openrouter.ai"],
+    imgSrc: ["'self'", "data:", "https://images.unsplash.com"],
     styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
     fontSrc: ["'self'", "https://fonts.gstatic.com"],
-    frameSrc: ["'self'", "https://api.razorpay.com"]
+    frameSrc: ["'self'"]
   }
 }));
 
@@ -187,6 +209,14 @@ app.use((req, res, next) => {
 });
 
 app.use('/uploads', cors(), express.static(path.join(__dirname, 'uploads'), {
+  setHeaders: (res) => {
+    res.set('Access-Control-Allow-Origin', '*');
+    res.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    res.set('Cross-Origin-Resource-Policy', 'cross-origin');
+  }
+}));
+
+app.use('/books', cors(), express.static(path.join(__dirname, 'books'), {
   setHeaders: (res) => {
     res.set('Access-Control-Allow-Origin', '*');
     res.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
@@ -216,8 +246,8 @@ app.use('/api/admin', adminRoutes);
 app.use('/api/medicines', medicineRoutes);
 app.use('/api/health', healthRoutes);
 app.use('/api/appointments', appointmentRoutes);
-app.use('/api/offline-appointments', offlineAppointmentRoutes);
 app.use('/api/chat', chatRoutes);
+app.use('/api/notifications', notificationRoutes);
 
 // Catch-all 404
 app.use('/api/*', (req, res) => {
@@ -362,18 +392,127 @@ app.use((err, req, res, next) => {
 const PORT = process.env.PORT || 5000;
 const HTTP_PORT = 5001;
 
+httpServer.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.warn(`[CORE_WARN] Port ${PORT} (HTTPS) is already in use. Continuing on Dev Port ${HTTP_PORT}.`);
+  } else {
+    console.error(`[CORE_ERROR] HTTPS Server error: ${err.message}`);
+  }
+});
+
 httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(`[CORE] Secure Node: https://0.0.0.0:${PORT}`);
 });
 
 const devApp = express();
-devApp.use(cors());
+devApp.use(cors({
+  origin: (origin, callback) => callback(null, true),
+  credentials: true
+}));
 devApp.use(express.json());
 devApp.use('/', app);
 
 const devServer = createHttpServer(devApp);
 io.attach(devServer);
 
+devServer.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`\n[PORT_CONFLICT] Port ${HTTP_PORT} is already occupied by another running instance.`);
+    console.error(`Kill the existing process with:\n  Stop-Process -Id (Get-NetTCPConnection -LocalPort 5001).OwningProcess -Force\n`);
+    process.exit(1);
+  } else {
+    console.error(`[CORE_ERROR] HTTP Dev Server error: ${err.message}`);
+  }
+});
+
 devServer.listen(HTTP_PORT, '0.0.0.0', () => {
   console.log(`[CORE] Dev Node: http://0.0.0.0:${HTTP_PORT}`);
+  startPythonMLService();
+});
+
+let mlProcess = null;
+
+function checkPortInUse(port, host = '127.0.0.1') {
+  return new Promise((resolve) => {
+    const socket = new net.Socket();
+    socket.setTimeout(800);
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('timeout', () => {
+      socket.destroy();
+      resolve(false);
+    });
+    socket.once('error', () => {
+      resolve(false);
+    });
+    socket.connect(port, host);
+  });
+}
+
+async function startPythonMLService() {
+  const pyScript = path.join(__dirname, 'ml_inference_api.py');
+  if (!fs.existsSync(pyScript)) {
+    console.warn('[ML_SERVICE] ml_inference_api.py not found, skipping Python ML daemon.');
+    return;
+  }
+
+  // Check if Python ML Service is already running on port 5050
+  const isPortActive = await checkPortInUse(5050);
+  if (isPortActive) {
+    console.log('[ML_SERVICE] Python ML Microservice is already active on http://127.0.0.1:5050');
+    return;
+  }
+
+  try {
+    console.log('[ML_SERVICE] Initializing Python ML Inference Microservice (Port 5050)...');
+    mlProcess = spawn('python', ['-u', 'ml_inference_api.py'], {
+      cwd: __dirname,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      shell: true
+    });
+
+    mlProcess.stdout.on('data', (data) => {
+      const msg = data.toString().trim();
+      if (msg) console.log(`[PYTHON_ML] ${msg}`);
+    });
+
+    mlProcess.stderr.on('data', (data) => {
+      const msg = data.toString().trim();
+      if (msg && !msg.includes('DeprecationWarning')) {
+        console.warn(`[PYTHON_ML_LOG] ${msg}`);
+      }
+    });
+
+    mlProcess.on('close', (code) => {
+      console.log(`[ML_SERVICE] Python ML Microservice stopped (exit code: ${code})`);
+      mlProcess = null;
+    });
+
+    mlProcess.on('error', (err) => {
+      console.warn(`[ML_SERVICE_ERR] Failed to spawn Python ML process: ${err.message}`);
+    });
+  } catch (err) {
+    console.warn(`[ML_SERVICE_ERR] Unable to auto-start Python service: ${err.message}`);
+  }
+}
+
+// Clean shutdown handler for Python child process
+const cleanExit = () => {
+  if (mlProcess) {
+    try {
+      console.log('[ML_SERVICE] Terminating Python ML process...');
+      mlProcess.kill('SIGTERM');
+    } catch (_) {}
+  }
+  process.exit(0);
+};
+
+process.on('SIGINT', cleanExit);
+process.on('SIGTERM', cleanExit);
+process.on('exit', () => {
+  if (mlProcess) {
+    try { mlProcess.kill('SIGTERM'); } catch (_) {}
+  }
 });

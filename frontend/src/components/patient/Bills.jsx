@@ -7,7 +7,7 @@ import { toast } from 'react-hot-toast';
 import { formatCurrency } from '../../utils/mathUtils';
 
 const Bills = () => {
-  const { theme } = useStore();
+  const { user, theme } = useStore();
   const [bills, setBills] = React.useState([]);
   const [loading, setLoading] = React.useState(true);
   const [payingBill, setPayingBill] = React.useState(null);

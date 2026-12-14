@@ -72,6 +72,11 @@ export default defineConfig({
         changeOrigin: true,
         secure: false,
       },
+      '/books': {
+        target: targetBackend,
+        changeOrigin: true,
+        secure: false,
+      },
     },
   },
 })

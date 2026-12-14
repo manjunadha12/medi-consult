@@ -72,7 +72,7 @@ export const analyzeReport = async (req, res) => {
 
     const filePath = resolveUploadedFilePath(report.fileUrl);
 
-    console.log(`[AI_ENGINE] 🤖 Neural AI Cloud Engine (Gemini / Swarm) analyzing report: ${report.fileName || path.basename(filePath)}`);
+    console.log(`[LOCAL_REPORT_ENGINE] 🔬 Local Clinical Report Analysis Engine analyzing: ${report.fileName || path.basename(filePath)} (100% Local / Zero AI Cloud API)`);
 
     // Fetch previous reports of this patient for longitudinal trend tracking
     const priorReports = await Report.find({
@@ -118,50 +118,36 @@ export const analyzeReport = async (req, res) => {
       });
     }
 
-    // 2. Run Neural AI Swarm (Gemini / OpenRouter Cloud LLM)
-    let aiSynthesis = null;
-    let imageBase64 = null;
-    let mimeType = null;
+    // 2. 100% Local Clinical Synthesis (Rule-based & Reference Engine, Zero External AI / Gemini API calls)
+    const structuredResults = engineResult.structuredResults || [];
+    const abnormals = structuredResults.filter(r => r && (r.severity === 'abnormal' || r.severity === 'critical'));
+    const criticals = structuredResults.filter(r => r && r.severity === 'critical');
 
-    const ext = path.extname(filePath).toLowerCase();
-    if (['.jpg', '.jpeg', '.png', '.webp'].includes(ext)) {
-      try {
-        imageBase64 = fs.readFileSync(filePath).toString("base64");
-        mimeType = ext === '.png' ? 'image/png' : 'image/jpeg';
-      } catch (e) {
-        console.warn("[AI_ENGINE] Failed to read image buffer:", e.message);
+    const keyRisks = abnormals.map(a => `${a.testName}: ${a.value} ${a.unit || ''} (${a.evaluatedStatus || a.severity}) - Ref: ${a.referenceRange || 'Standard'}`);
+    const recommendations = [];
+    if (abnormals.length === 0) {
+      recommendations.push("All evaluated quantitative biomarkers fall within standard clinical reference intervals.");
+      recommendations.push("Continue routine periodic monitoring and regular clinical check-ups.");
+    } else {
+      recommendations.push(`Detected ${abnormals.length} parameter(s) outside reference limits requiring physician correlation.`);
+      if (criticals.length > 0) {
+        recommendations.push(`Urgent medical attention recommended for ${criticals.length} parameter(s) at critical threshold.`);
       }
     }
 
-    // Generate evidence-grounded prompt enriched with authoritative medical textbooks ("E:/clone app/backend/books")
-    const { systemPrompt, promptText } = buildFinalReportPrompt(engineResult, report.fileName, engineResult.rawText || '');
+    const aiSynthesis = {
+      summary: engineResult.summary || generateEngineSummary(engineResult),
+      keyRisks,
+      recommendations,
+      clinicalAdvice: abnormals.length > 0
+        ? "Correlate out-of-range laboratory values with patient symptom history and confirmatory tests."
+        : "Clinical parameters within normal physiological limits.",
+      suggestedSpecialist: getSuggestedSpecialist(engineResult)
+    };
 
-    try {
-      const rawAiResponse = await swarmAnalyze({
-        prompt: promptText,
-        imageBase64,
-        mimeType,
-        systemPrompt,
-        preferredModel: "google/gemini-3.6-flash:free",
-        useDirectKey: true
-      });
-
-      console.log(`[AI_ENGINE] ✅ Neural AI Cloud Swarm responded successfully.`);
-      if (typeof rawAiResponse === 'object' && rawAiResponse !== null) {
-        aiSynthesis = rawAiResponse;
-      } else if (typeof rawAiResponse === 'string') {
-        try {
-          aiSynthesis = JSON.parse(rawAiResponse);
-        } catch (parseErr) {
-          aiSynthesis = { summary: rawAiResponse };
-        }
-      }
-    } catch (swarmErr) {
-      console.warn(`[AI_ENGINE_WARN] Swarm API call timed out or failed, using structured summary fallback:`, swarmErr.message);
-    }
-
-    const finalSummary = aiSynthesis?.summary || generateEngineSummary(engineResult);
-    const suggestedSpecialist = aiSynthesis?.suggestedSpecialist || getSuggestedSpecialist(engineResult);
+    console.log(`[LOCAL_REPORT_ENGINE] ✅ Local Clinical Analysis Completed Successfully (No AI/API used).`);
+    const finalSummary = aiSynthesis.summary;
+    const suggestedSpecialist = aiSynthesis.suggestedSpecialist;
 
     // Ensure ML model inference is executed with priority on the dataset ML model
     const isImageFile = ['.png', '.jpg', '.jpeg', '.webp'].includes(path.extname(filePath).toLowerCase());
@@ -175,9 +161,13 @@ export const analyzeReport = async (req, res) => {
       report.mlInferenceResult?.modelUsed?.includes('XGBoost') ||
       mlInferenceResult?.modelUsed?.includes('XGBoost')
     );
+    const isStaleOrthoOnNonRad = !engineResult?.isRadiographFilm && (
+      report.mlInferenceResult?.modelUsed?.includes('EfficientNet-B4') ||
+      mlInferenceResult?.modelUsed?.includes('EfficientNet-B4')
+    );
 
-    if (!mlInferenceResult || !mlInferenceResult.modelUsed || mlInferenceResult.modelUsed === 'Medi Consult Clinical Reference Engine' || isStaleBloodOnImage) {
-      if (report.mlInferenceResult && report.mlInferenceResult.modelUsed && !isStaleBloodOnImage) {
+    if (!mlInferenceResult || !mlInferenceResult.modelUsed || mlInferenceResult.modelUsed === 'Medi Consult Clinical Reference Engine' || isStaleBloodOnImage || isStaleOrthoOnNonRad) {
+      if (report.mlInferenceResult && report.mlInferenceResult.modelUsed && !isStaleBloodOnImage && !isStaleOrthoOnNonRad) {
         mlInferenceResult = report.mlInferenceResult;
       } else {
         try {
@@ -187,7 +177,9 @@ export const analyzeReport = async (req, res) => {
             fileType: path.extname(report.fileName || filePath || ''),
             category: report.category || (engineResult?.classifiedCategories?.[0]?.name) || 'General',
             extractedText: engineResult?.summary || '',
-            structuredResults: engineResult?.structuredResults || []
+            structuredResults: engineResult?.structuredResults || [],
+            documentType: engineResult?.documentType || '',
+            isRadiographFilm: Boolean(engineResult?.isRadiographFilm)
           });
         } catch (mlErr) {
           console.warn(`[ML_DISPATCH_WARN] ${mlErr.message}`);
@@ -200,8 +192,10 @@ export const analyzeReport = async (req, res) => {
       if (f.aiModelUsed?.includes('Gemini') || f.analyzedByEngine === 'AI_MULTIMODAL_VISION') {
         return {
           ...f,
-          aiModelUsed: 'Dataset ML Model (EfficientNet-B4 Trained on 4,148 Radiographs)',
-          analyzedByEngine: 'DATASET_ML_MODEL'
+          aiModelUsed: f.type === 'radiograph_film'
+            ? 'Dataset ML Model (EfficientNet-B4 Trained on 4,148 Radiographs)'
+            : 'Medi Consult Local Clinical Reference Engine',
+          analyzedByEngine: 'LOCAL_CLINICAL_ENGINE'
         };
       }
       return f;
@@ -210,7 +204,9 @@ export const analyzeReport = async (req, res) => {
     await Report.findByIdAndUpdate(reportId, {
       aiSummary: finalSummary,
       status: 'Analyzed',
-      engineVersion: 'Neural-AI-Swarm-Gemini-3.6',
+      engineVersion: 'Local-Clinical-Engine-v4.0',
+      documentType: engineResult.documentType,
+      isRadiographFilm: Boolean(engineResult.isRadiographFilm),
       demographics: engineResult.demographics,
       documentBadges: engineResult.documentBadges,
       classifiedCategories: engineResult.classifiedCategories,
@@ -221,18 +217,23 @@ export const analyzeReport = async (req, res) => {
       relationshipPatterns: engineResult.relationshipPatterns,
       healthTrends: engineResult.healthTrends,
       metricsSummary: engineResult.metricsSummary,
+      textbookCitations: engineResult.textbookCitations || [],
+      matchedBooksCount: engineResult.matchedBooksCount || 0,
+      totalBooksIndexed: engineResult.totalBooksIndexed || 0,
       riskLevel: engineResult.riskLevel,
       abnormalValues: engineResult.structuredResults.filter(r => r.severity === 'abnormal' || r.severity === 'critical'),
       mlInferenceResult: mlInferenceResult || report.mlInferenceResult,
       auditTrail: {
         ...engineResult.auditTrail,
-        aiEngine: "Google Gemini 3.6 Flash / Multi-Agent Swarm",
+        aiEngine: "Local Clinical Reference Engine (Offline / Local)",
         processedAt: new Date().toISOString()
       }
     });
 
     const responsePayload = {
       mlInferenceResult: mlInferenceResult || report.mlInferenceResult,
+      documentType: engineResult.documentType,
+      isRadiographFilm: Boolean(engineResult.isRadiographFilm),
       name: engineResult.demographics?.patientName || "Patient",
       age: engineResult.demographics?.age ? `${engineResult.demographics.age} Yrs` : "N/A",
       gender: engineResult.demographics?.sex || "N/A",
@@ -241,7 +242,7 @@ export const analyzeReport = async (req, res) => {
       height: "N/A",
       summary: finalSummary,
       riskLevel: engineResult.riskLevel,
-      _executedEngine: 'ai',
+      _executedEngine: 'local',
       aiSynthesis: aiSynthesis || null,
       aiKeyRisks: aiSynthesis?.keyRisks || [],
       aiRecommendations: aiSynthesis?.recommendations || [],
@@ -254,9 +255,12 @@ export const analyzeReport = async (req, res) => {
       relationshipPatterns: engineResult.relationshipPatterns,
       healthTrends: engineResult.healthTrends,
       metricsSummary: engineResult.metricsSummary,
+      textbookCitations: engineResult.textbookCitations || [],
+      matchedBooksCount: engineResult.matchedBooksCount || 0,
+      totalBooksIndexed: engineResult.totalBooksIndexed || 0,
       auditTrail: {
         ...engineResult.auditTrail,
-        aiEngine: "Google Gemini 3.6 Flash / Multi-Agent Swarm"
+        aiEngine: "Local Clinical Reference Engine (Offline / Local)"
       },
       abnormalValues: engineResult.structuredResults.map(r => ({
         test: r.testName,
@@ -505,6 +509,159 @@ export const getDoctorSuggestion = async (req, res) => {
   }
 };
 
+const PROCEDURE_BREAKDOWNS = {
+  "General Checkup": [
+    { name: "Physician Consultation Fee", cost: 500, details: "General medicine clinical examination and history review." },
+    { name: "Baseline Vitals & Screening Labs", cost: 400, details: "BP, ECG strip / RBS screening and vitals evaluation." }
+  ],
+  "Fever / Viral Infection": [
+    { name: "Physician Consultation & Follow-up", cost: 600, details: "Initial diagnostic consultation and symptom review." },
+    { name: "Fever Panel & CBC Pathology", cost: 1100, details: "Complete Blood Count, CRP, and infectious screening." },
+    { name: "Medications & Supportive Care", cost: 500, details: "Antipyretics, hydration support, and prescription regimen." }
+  ],
+  "Heart Surgery (CABG)": [
+    { name: "Cardiothoracic Surgeon & Team Fees", cost: 85000, details: "Lead cardiac surgeon, assistant surgeons, and perfusionist." },
+    { name: "OT, Heart-Lung Bypass & Consumables", cost: 95000, details: "Operating theatre charges, oxygenator, grafts, and sterile consumables." },
+    { name: "Anesthesiology & Cardiac ICU Care (4 Days)", cost: 55000, details: "Cardiac anesthesia and post-operative ICU ventilator/monitoring." },
+    { name: "Post-Op Cardiac Pharmacy & Diagnostics", cost: 25000, details: "Echocardiogram, daily labs, and critical cardiac medications." }
+  ],
+  "Angioplasty": [
+    { name: "Interventional Cardiologist Fee", cost: 40000, details: "Cardiology specialist procedural fee." },
+    { name: "Drug-Eluting Stent & Catheter Kit", cost: 55000, details: "NPPA-capped DES implant, guidewires, and balloon catheter." },
+    { name: "Cath Lab & Anesthesia Charges", cost: 35000, details: "Cath lab suite, fluoroscopy imaging, and monitoring." },
+    { name: "Post-Procedure CCU & Medication", cost: 20000, details: "24–48 hr cardiac monitoring and antiplatelet therapy." }
+  ],
+  "Knee Replacement": [
+    { name: "Orthopedic Surgeon & Team Fees", cost: 55000, details: "Joint replacement surgeon and surgical assistance." },
+    { name: "Knee Prosthesis Implant", cost: 75000, details: "Biocompatible femoral, tibial, and patellar implant components." },
+    { name: "OT Charges, Anesthesia & Consumables", cost: 35000, details: "Modular OT suite, spinal/general anesthesia, and bone cement." },
+    { name: "Physiotherapy & Post-Op Care", cost: 15000, details: "In-hospital mobilization therapy, X-rays, and analgesics." }
+  ],
+  "Cataract Surgery": [
+    { name: "Ophthalmic Surgeon Fee", cost: 12000, details: "Micro-incision phacoemulsification specialist fee." },
+    { name: "Foldable IOL Lens Implant", cost: 14000, details: "Monofocal/aspheric intraocular lens and viscoelastic consumables." },
+    { name: "OT Suite & Post-Op Drops", cost: 9000, details: "Daycare surgical suite, biometry, and antibiotic eye drops." }
+  ],
+  "Appendicitis Surgery": [
+    { name: "General / Laparoscopic Surgeon Fee", cost: 18000, details: "Surgical appendectomy procedure fee." },
+    { name: "OT, Laparoscopy & Anesthesia", cost: 19000, details: "Operating room, laparoscopic trocars, and general anesthesia." },
+    { name: "Lab Tests, Pathology & IV Meds", cost: 8000, details: "Pre-op bloodwork, specimen histopathology, and antibiotics." }
+  ],
+  "Normal Delivery": [
+    { name: "Obstetrician & Labor Care Fee", cost: 20000, details: "OB/GYN supervision and delivery team charges." },
+    { name: "Labor Room & Nursing Charges", cost: 18000, details: "Delivery suite, fetal monitoring, and neonatal assessment." },
+    { name: "Post-Natal Meds & Baby Screening", cost: 12000, details: "Routine newborn metabolic/bilirubin check and maternal recovery meds." }
+  ],
+  "C-Section Delivery": [
+    { name: "Obstetric Surgeon & Pediatrician Standby", cost: 32000, details: "Cesarean surgical delivery and neonatal resuscitation standby." },
+    { name: "OT Suite, Spinal Anesthesia & Consumables", cost: 33000, details: "Surgical theatre, anesthesia specialist, and sterile supplies." },
+    { name: "Post-Op Recovery & Medications (3-4 Days)", cost: 20000, details: "IV antibiotics, analgesia, and newborn care charges." }
+  ],
+  "MRI Scan": [
+    { name: "1.5T / 3T MRI Imaging Acquisition", cost: 6500, details: "High-resolution magnetic resonance scan sequence." },
+    { name: "Radiologist Reporting & Contrast/Film", cost: 1500, details: "Board-certified radiologist film interpretation and digital CD." }
+  ],
+  "CT Scan": [
+    { name: "Multi-Slice CT Scan Acquisition", cost: 3500, details: "Cross-sectional helical CT scan imaging." },
+    { name: "Radiology Interpretation & Consumables", cost: 1000, details: "Radiologist diagnostic synthesis and non-ionic contrast/films." }
+  ],
+  "Malaria / Dengue": [
+    { name: "Physician Supervision & Monitoring", cost: 3500, details: "Daily clinical rounding and fluid balance charting." },
+    { name: "Serial CBC, Platelet & Antigen Panel", cost: 4500, details: "NS1/IgM, peripheral smear, LFT, and twice-daily platelet counts." },
+    { name: "IV Fluids & Supportive Pharmacy", cost: 7000, details: "Crystalloid infusion, antipyretics, and inpatient nursing consumables." }
+  ],
+  "Diabetes Management": [
+    { name: "Endocrinology / Diabetologist Consult", cost: 1000, details: "Glycemic review and medication titration." },
+    { name: "HbA1c, Fasting/PP Glucose & Lipid Panel", cost: 1500, details: "Metabolic panel, kidney microalbumin, and glycemic markers." }
+  ],
+  "Kidney Stones": [
+    { name: "Urologist Consultation & Procedure Fee", cost: 28000, details: "Urology evaluation and ESWL / URSL stone fragmentation." },
+    { name: "Lithotripsy / Endoscopy Suite & Anesthesia", cost: 25000, details: "Procedure room, DJ stent consumables, and anesthesia." },
+    { name: "KUB Ultrasound / CT & Medications", cost: 12000, details: "Diagnostic stone localization, alpha-blockers, and antibiotics." }
+  ]
+};
+
+const METRO_TIER1_CITIES = new Set([
+  'Mumbai', 'Delhi', 'Bangalore', 'Hyderabad', 'Chennai', 'Kolkata', 'Pune', 'Ahmedabad', 'Navi Mumbai', 'Thane', 'Gurgaon', 'Noida'
+]);
+
+const buildLocalCostEstimate = ({ treatments = [], city = 'Bangalore', hospitalType = 'Private', roomType = 'General Ward', insurance = 'No' }) => {
+  const facilityMultiplier =
+    hospitalType === 'Government' ? 0.3 :
+    hospitalType === 'Multi-speciality' ? 1.35 : 1.0;
+
+  const cityMultiplier = METRO_TIER1_CITIES.has(city) ? 1.1 : 0.9;
+
+  const scale = (amt) => Math.max(100, Math.round((amt * facilityMultiplier * cityMultiplier) / 50) * 50);
+
+  const items = [];
+  let hasInpatientCare = false;
+
+  for (const t of treatments) {
+    const procName = (t?.name || 'Clinical Procedure').trim();
+    const template = PROCEDURE_BREAKDOWNS[procName];
+    if (template) {
+      if (!['General Checkup', 'MRI Scan', 'CT Scan', 'Diabetes Management'].includes(procName)) {
+        hasInpatientCare = true;
+      }
+      template.forEach(part => {
+        items.push({
+          name: treatments.length > 1 ? `${part.name} (${procName})` : part.name,
+          cost: scale(part.cost),
+          details: part.details
+        });
+      });
+    } else {
+      const lower = procName.toLowerCase();
+      const base =
+        lower.includes('surgery') || lower.includes('transplant') || lower.includes('replacement') ? 95000 :
+        lower.includes('mri') || lower.includes('pet') ? 8500 :
+        lower.includes('ct') || lower.includes('ultrasound') || lower.includes('echo') ? 4000 :
+        lower.includes('blood') || lower.includes('test') || lower.includes('panel') ? 1500 : 12000;
+      if (base >= 12000) hasInpatientCare = true;
+      items.push({
+        name: `${procName} — Clinical Procedure & Specialist Fee`,
+        cost: scale(Math.round(base * 0.65)),
+        details: t?.details || `Primary clinical evaluation and specialist intervention for ${procName}.`
+      });
+      items.push({
+        name: `${procName} — Diagnostics & Consumables`,
+        cost: scale(Math.round(base * 0.35)),
+        details: `Supporting laboratory workup, pharmacy consumables, and facility charges.`
+      });
+    }
+  }
+
+  let baseRoom = 0;
+  if (hasInpatientCare) {
+    const roomRates = {
+      'General Ward': hospitalType === 'Government' ? 300 : 3500,
+      'Semi-Private': hospitalType === 'Government' ? 1200 : 7500,
+      'Private AC': hospitalType === 'Government' ? 2500 : 14000
+    };
+    baseRoom = Math.round(((roomRates[roomType] ?? 3500) * (hospitalType === 'Multi-speciality' ? 1.25 : 1) * cityMultiplier) / 50) * 50;
+  } else {
+    baseRoom = roomType === 'Private AC' ? 1000 : roomType === 'Semi-Private' ? 500 : 0;
+  }
+
+  const itemsCost = items.reduce((sum, item) => sum + item.cost, 0);
+  const grossTotal = itemsCost + baseRoom;
+  const coverageRatio = insurance === 'Yes' ? (hasInpatientCare ? 0.65 : 0.35) : 0;
+  const insuranceDiscount = Math.round((grossTotal * coverageRatio) / 50) * 50;
+  const expectedEstimate = Math.max(0, grossTotal - insuranceDiscount);
+
+  return {
+    items,
+    room: baseRoom,
+    insuranceDiscount,
+    total: expectedEstimate,
+    expectedEstimate,
+    lowEstimate: Math.round(expectedEstimate * 0.85),
+    highEstimate: Math.round(expectedEstimate * 1.25),
+    swarmNote: `Local regional tariff synthesis completed for ${city} (${hospitalType} facility, ${roomType}${insurance === 'Yes' ? ', insurance co-pay applied' : ''}).`
+  };
+};
+
 export const getCostEstimation = async (req, res) => {
   try {
     const { treatments, city, hospitalType, roomType, insurance } = req.body;
@@ -513,265 +670,238 @@ export const getCostEstimation = async (req, res) => {
     }
 
     const proceduresList = treatments.map(t => t.name).join(', ');
-    console.log(`[COST_ESTIMATOR] Analyzing cost for: ${proceduresList} in ${city} | Node: ${hospitalType}`);
+    console.log(`[COST_ESTIMATOR] Local tariff synthesis for: ${proceduresList} | City: ${city || 'Bangalore'} | Tier: ${hospitalType || 'Private'} | Room: ${roomType || 'General Ward'} | Insurance: ${insurance || 'No'}`);
 
-    const prompt = `FINANCIAL ESTIMATION TASK: Estimate realistic medical costs in Indian Rupees (INR) for Indian city: ${city}, hospital tier: ${hospitalType || 'Private'}, room type: ${roomType || 'General Ward'}, insurance coverage: ${insurance || 'No'}.
-Procedures to estimate: ${proceduresList}.
-
-CRITICAL: You must provide a HIGHLY DETAILED itemized breakdown. For a major procedure like surgery, split it into components like 'Surgeon Fees', 'Anesthesiology', 'OT Charges', 'Consumables', etc.
-
-Return ONLY a valid JSON object in this exact format:
-{
-  "items": [
-    { "name": "Component Name (e.g. Surgeon Fees for CABG)", "cost": 75000, "details": "Specific detail about this component" }
-  ],
-  "room": 10000,
-  "insuranceDiscount": 5000,
-  "total": 80000,
-  "lowEstimate": 70000,
-  "expectedEstimate": 80000,
-  "highEstimate": 100000,
-  "swarmNote": "brief expert commentary on regional hospital rates"
-}`;
-
-    const systemPrompt = "You are a medical billing expert in India. Provide realistic cost estimates. Return ONLY valid JSON.";
-    const result = await swarmAnalyze({
-      prompt,
-      systemPrompt,
-      preferredModel: "google/gemma-3-27b-it:free"
+    const estimate = buildLocalCostEstimate({
+      treatments,
+      city: city || 'Bangalore',
+      hospitalType: hospitalType || 'Private',
+      roomType: roomType || 'General Ward',
+      insurance: insurance || 'No'
     });
 
-    try {
-      if (!result || result.includes("error") || result.includes("Swarm Node Sickness")) {
-         throw new Error("Neural response invalid");
-      }
-
-      const jsonStart = result.indexOf('{');
-      const jsonEnd = result.lastIndexOf('}') + 1;
-      const cleanJson = result.substring(jsonStart, jsonEnd);
-      const data = JSON.parse(cleanJson);
-
-      if (!data.items || !Array.isArray(data.items)) {
-         throw new Error("Missing items array in neural response");
-      }
-
-      // Robust cost parsing helper
-      const cleanCost = (val) => {
-        if (typeof val === 'number') return val;
-        if (typeof val === 'string') {
-          // Remove commas, currency symbols, and spaces
-          const num = Number(val.replace(/[^0-9.-]+/g, ""));
-          return isNaN(num) ? 0 : num;
-        }
-        return 0;
-      };
-
-      // Math validation: Re-calculate total to ensure accuracy
-      const itemsCost = data.items.reduce((sum, item) => sum + cleanCost(item.cost), 0);
-      data.room = cleanCost(data.room);
-      data.insuranceDiscount = cleanCost(data.insuranceDiscount);
-
-      const calculatedExpected = itemsCost + data.room - data.insuranceDiscount;
-      data.expectedEstimate = cleanCost(data.expectedEstimate) || calculatedExpected;
-      data.total = data.expectedEstimate;
-
-      // Ensure low and high estimates exist and are valid numbers
-      data.lowEstimate = cleanCost(data.lowEstimate) || Math.round(data.expectedEstimate * 0.85);
-      data.highEstimate = cleanCost(data.highEstimate) || Math.round(data.expectedEstimate * 1.25);
-
-      res.json(data);
-    } catch (e) {
-      console.warn(`[COST_ESTIMATION_FALLBACK] ${e.message}`);
-      return sendStandardFallback(res, treatments, hospitalType, insurance);
-    }
+    res.json(estimate);
   } catch (error) {
     console.error(`[COST_ESTIMATION_FATAL]`, error);
-    return sendStandardFallback(res, req.body.treatments || [], req.body.hospitalType, req.body.insurance);
+    return res.status(500).json({ message: error.message || "Cost estimation failed." });
   }
 };
-
-const sendStandardFallback = (res, treatments, hospitalType, insurance) => {
-  const baseRates = {
-    "General Checkup": 700,
-    "Fever / Viral Infection": 1200,
-    "Heart Surgery (CABG)": 250000,
-    "Angioplasty": 150000,
-    "Knee Replacement": 180000,
-    "Cataract Surgery": 35000,
-    "Appendicitis Surgery": 45000,
-    "Normal Delivery": 50000,
-    "C-Section Delivery": 85000,
-    "MRI Scan": 8000,
-    "CT Scan": 4500,
-    "Malaria / Dengue": 15000,
-    "Diabetes Management": 2500,
-    "Kidney Stones": 65000
-  };
-
-  const estimatedItems = treatments.map(t => ({
-    name: t.name,
-    cost: baseRates[t.name] || 45000,
-    details: "Institutional baseline estimate applied for node synchronization."
-  }));
-
-  const roomCost = hospitalType === 'Government' ? 0 : 5000;
-  const insuranceOffset = insurance === 'Yes' ? (estimatedItems.reduce((s, i) => s + i.cost, 0) * 0.3) : 0;
-  const expected = estimatedItems.reduce((s, i) => s + i.cost, 0) + roomCost - insuranceOffset;
-
-  res.json({
-    items: estimatedItems,
-    room: roomCost,
-    insuranceDiscount: Math.round(insuranceOffset),
-    total: Math.round(expected),
-    expectedEstimate: Math.round(expected),
-    lowEstimate: Math.round(expected * 0.85),
-    highEstimate: Math.round(expected * 1.25),
-    swarmNote: "Standard institutional rates synchronized due to neural latency."
-  });
+const INSTITUTION_ACRONYMS = {
+  aiims: 'all india institute of medical sciences',
+  cmc: 'christian medical college',
+  jipmer: 'jawaharlal institute of postgraduate medical education',
+  kmc: 'kasturba medical college',
+  mmc: 'madras medical college',
+  bmcri: 'bangalore medical college',
+  pgimer: 'postgraduate institute of medical education',
+  nimhans: 'national institute of mental health',
+  afmc: 'armed forces medical college',
+  acs: 'acs medical college',
+  srm: 'srm medical college',
+  sims: 'sims hospital',
+  saveetha: 'saveetha medical college'
 };
+
+const CURATED_AI_INSTITUTIONS = [
+  { name: 'AIIMS (All India Institute of Medical Sciences)', shortName: 'AIIMS Delhi', city: 'New Delhi', state: 'Delhi', type: 'Medical College & Hospital', ownership: 'Government', latitude: 28.5672, longitude: 77.2100 },
+  { name: 'Christian Medical College (CMC)', shortName: 'CMC Vellore', city: 'Vellore', state: 'Tamil Nadu', type: 'Medical College & Hospital', ownership: 'Private', latitude: 12.9246, longitude: 79.1348 },
+  { name: 'Apollo Hospitals Greams Road', shortName: 'Apollo Chennai', city: 'Chennai', state: 'Tamil Nadu', type: 'Hospital', ownership: 'Private', latitude: 13.0631, longitude: 80.2516 },
+  { name: 'Apollo Hospitals Bannerghatta', shortName: 'Apollo Bangalore', city: 'Bangalore', state: 'Karnataka', type: 'Hospital', ownership: 'Private', latitude: 12.8958, longitude: 77.5985 },
+  { name: 'Narayana Institute of Cardiac Sciences', shortName: 'Narayana Health', city: 'Bangalore', state: 'Karnataka', type: 'Hospital', ownership: 'Private', latitude: 12.8087, longitude: 77.6946 },
+  { name: 'Fortis Memorial Research Institute', shortName: 'Fortis Gurgaon', city: 'Gurugram', state: 'Haryana', type: 'Hospital', ownership: 'Private', latitude: 28.4583, longitude: 77.0725 },
+  { name: 'Medanta The Medicity', shortName: 'Medanta', city: 'Gurugram', state: 'Haryana', type: 'Hospital', ownership: 'Private', latitude: 28.4395, longitude: 77.0405 },
+  { name: 'Manipal Hospital Old Airport Road', shortName: 'Manipal Bangalore', city: 'Bangalore', state: 'Karnataka', type: 'Hospital', ownership: 'Private', latitude: 12.9584, longitude: 77.6489 },
+  { name: 'JIPMER (Jawaharlal Institute of Postgraduate Medical Education and Research)', shortName: 'JIPMER', city: 'Puducherry', state: 'Puducherry', type: 'Medical College & Hospital', ownership: 'Government', latitude: 11.9531, longitude: 79.7981 },
+  { name: 'Saveetha Medical College and Hospital', shortName: 'Saveetha Medical', city: 'Chennai', state: 'Tamil Nadu', type: 'Medical College & Hospital', ownership: 'Private', latitude: 13.0254, longitude: 80.0031 },
+  { name: 'SRM Medical College Hospital and Research Centre', shortName: 'SRM Medical', city: 'Kattankulathur', state: 'Tamil Nadu', type: 'Medical College & Hospital', ownership: 'Private', latitude: 12.8230, longitude: 80.0444 },
+  { name: 'ACS Medical College and Hospital', shortName: 'ACS Medical', city: 'Chennai', state: 'Tamil Nadu', type: 'Medical College & Hospital', ownership: 'Private', latitude: 13.0695, longitude: 80.1235 }
+];
+
+const haversineKm = (lat1, lon1, lat2, lon2) => {
+  if (!Number.isFinite(lat1) || !Number.isFinite(lon1) || !Number.isFinite(lat2) || !Number.isFinite(lon2)) {
+    return null;
+  }
+  const R = 6371;
+  const dLat = (lat2 - lat1) * (Math.PI / 180);
+  const dLon = (lon2 - lon1) * (Math.PI / 180);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1 * (Math.PI / 180)) * Math.cos(lat2 * (Math.PI / 180)) *
+    Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+};
+
+const diceSimilarity = (a, b) => {
+  const s1 = (a || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const s2 = (b || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!s1 || !s2) return 0;
+  if (s1 === s2) return 1;
+  if (s1.length < 2 || s2.length < 2) return 0;
+  const bigrams1 = new Map();
+  for (let i = 0; i < s1.length - 1; i++) {
+    const bg = s1.slice(i, i + 2);
+    bigrams1.set(bg, (bigrams1.get(bg) || 0) + 1);
+  }
+  let matches = 0;
+  for (let i = 0; i < s2.length - 1; i++) {
+    const bg = s2.slice(i, i + 2);
+    const count = bigrams1.get(bg) || 0;
+    if (count > 0) {
+      bigrams1.set(bg, count - 1);
+      matches++;
+    }
+  }
+  return (2 * matches) / (s1.length + s2.length - 2);
+};
+
 export const searchHospitalAI = async (req, res) => {
   try {
     const trimmedQuery = req.body.query?.trim();
-    console.log(`[AI-HOSPITAL] Starting search for: "${trimmedQuery}"`);
+    const userLat = req.body.lat !== undefined && req.body.lat !== null ? Number(req.body.lat) : null;
+    const userLng = req.body.lng !== undefined && req.body.lng !== null ? Number(req.body.lng) : null;
+    const hasUserCoords = Number.isFinite(userLat) && Number.isFinite(userLng);
+
+    console.log(`[AI-HOSPITAL] Semantic + Proximity search for: "${trimmedQuery}"`);
     if (!trimmedQuery || trimmedQuery.length < 2) return res.json([]);
 
-    // 1. FIRST: Search local Institutional Registry (Verified Data)
-    // We'll use a more flexible word-based search to improve relevance
-    const words = trimmedQuery.split(/\s+/).filter(w => w.length > 1);
-    const regexes = words.map(w => new RegExp(w, 'i'));
+    const lowerQuery = trimmedQuery.toLowerCase();
+    const expandedQuery = INSTITUTION_ACRONYMS[lowerQuery] || lowerQuery;
+    const words = expandedQuery.split(/\s+/).filter(w => w.length > 1);
+    const commonStopWords = new Set(['medical', 'college', 'hospital', 'hospitals', 'institute', 'research', 'center', 'centre', 'and', 'the', 'of', 'clinic']);
+    const distinctTokens = words.filter(w => !commonStopWords.has(w));
+    const searchTokens = distinctTokens.length > 0 ? distinctTokens : words;
 
-    let localMatches = await Institution.find({
-      $and: [
-        { isActive: true },
-        {
-          $or: [
-            { name: { $all: regexes } }, // Try to match all words in name first
-            { name: { $regex: trimmedQuery, $options: 'i' } }
-          ]
+    const orClauses = [
+      { name: { $regex: trimmedQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' } },
+      { shortName: { $regex: trimmedQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' } },
+      { city: { $regex: trimmedQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' } },
+      { district: { $regex: trimmedQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' } },
+      { campus: { $regex: trimmedQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' } },
+      { state: { $regex: trimmedQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' } }
+    ];
+
+    for (const token of searchTokens.slice(0, 4)) {
+      const safeTok = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      orClauses.push({ name: { $regex: safeTok, $options: 'i' } });
+      orClauses.push({ city: { $regex: safeTok, $options: 'i' } });
+    }
+
+    let candidates = await Institution.find({
+      isActive: true,
+      $or: orClauses
+    }).limit(60).lean();
+
+    // If direct/regex matches are few, run fuzzy AI bigram matching across institution names in DB
+    if (candidates.length < 5) {
+      const allActive = await Institution.find({ isActive: true })
+        .select('name shortName type city district campus state address country postalCode website phone ownership university hospitalId collegeId verificationStatus latitude longitude')
+        .lean();
+
+      const fuzzyCandidates = allActive
+        .map(inst => {
+          const nameSim = diceSimilarity(expandedQuery, inst.name);
+          const shortSim = inst.shortName ? diceSimilarity(expandedQuery, inst.shortName) : 0;
+          const wordSims = (inst.name || '').toLowerCase().split(/\s+/).map(w => diceSimilarity(lowerQuery, w));
+          const maxWordSim = wordSims.length ? Math.max(...wordSims) : 0;
+          const sim = Math.max(nameSim, shortSim, maxWordSim);
+          return { inst, sim };
+        })
+        .filter(x => x.sim >= 0.48)
+        .sort((a, b) => b.sim - a.sim)
+        .slice(0, 15)
+        .map(x => x.inst);
+
+      const seenIds = new Set(candidates.map(c => c._id?.toString()));
+      for (const fc of fuzzyCandidates) {
+        if (!seenIds.has(fc._id?.toString())) {
+          candidates.push(fc);
+          seenIds.add(fc._id?.toString());
         }
-      ]
-    }).limit(15).lean();
-
-    // If no strong matches, widen search ONLY if we have a specific word
-    if (localMatches.length === 0) {
-      const commonWords = ['medical', 'college', 'hospital', 'institute', 'research', 'center', 'and', 'the'];
-      const strongWords = words.filter(w => !commonWords.includes(w.toLowerCase()));
-
-      if (strongWords.length > 0) {
-        localMatches = await Institution.find({
-          isActive: true,
-          name: { $regex: strongWords[0], $options: 'i' }
-        }).limit(15).lean();
       }
     }
 
-    // Sort by relevance: Direct name matches first, then partials
-    localMatches.sort((a, b) => {
-      const aName = (a.name || "").toLowerCase();
-      const bName = (b.name || "").toLowerCase();
-      const q = trimmedQuery.toLowerCase();
+    // Score & enrich every candidate with AI semantic score + live Haversine distance (m / km)
+    const scoreAndEnrich = (inst, sourceType = 'Verified') => {
+      const nameLower = (inst.name || '').toLowerCase();
+      const cityLower = (inst.city || '').toLowerCase();
+      const shortLower = (inst.shortName || '').toLowerCase();
 
-      const aExact = aName.includes(q);
-      const bExact = bName.includes(q);
+      let score = 0;
+      if (nameLower === expandedQuery || shortLower === lowerQuery) score += 100;
+      else if (nameLower.includes(expandedQuery) || nameLower.includes(lowerQuery)) score += 85;
+      else if (cityLower.includes(lowerQuery)) score += 60;
 
-      if (aExact && !bExact) return -1;
-      if (!aExact && bExact) return 1;
-      return 0;
-    });
+      const matchedWords = searchTokens.filter(t => nameLower.includes(t) || cityLower.includes(t)).length;
+      score += matchedWords * 18;
+      score += Math.round(diceSimilarity(expandedQuery, inst.name) * 35);
 
-    if (localMatches.length > 0) {
-      console.log(`[LOCAL_REGISTRY] Found ${localMatches.length} verified matches. Skipping AI.`);
-      return res.json(localMatches);
-    }
-
-    // 2. SECOND: If NOT found locally, trigger AI Swarm Search
-    console.log(`[AI-HOSPITAL] No direct local matches. Querying AI Swarm for: "${trimmedQuery}"`);
-    const prompt = `HOSPITAL SEARCH TASK:
-Find clinical institutions that SPECIFICALLY match the name or location: "${trimmedQuery}".
-Do not return a generic list of colleges. Focus ONLY on results that include the words from the search query.
-
-Return ONLY a valid JSON array (max 10 results):
-[
-  {
-    "name": "Full Hospital/College Name",
-    "city": "City",
-    "state": "State",
-    "type": "Hospital/College",
-    "ownership": "Private/Government"
-  }
-]`;
-
-    const systemPrompt = "You are a hospital directory expert. Search for verified medical institutions in India. Return ONLY a valid JSON array.";
-    const result = await swarmAnalyze({
-      prompt,
-      systemPrompt,
-      preferredModel: "nvidia/llama-nemotron-rerank-vl-1b-v2:free"
-    });
-
-    try {
-      // Robust JSON Array extraction
-      const arrayStart = result.indexOf('[');
-      const arrayEnd = result.lastIndexOf(']') + 1;
-
-      let aiHospitals = [];
-      if (arrayStart !== -1 && arrayEnd > arrayStart) {
-        aiHospitals = JSON.parse(result.substring(arrayStart, arrayEnd));
-      } else {
-        const objStart = result.indexOf('{');
-        const objEnd = result.lastIndexOf('}') + 1;
-        if (objStart !== -1 && objEnd > objStart) {
-          aiHospitals = [JSON.parse(result.substring(objStart, objEnd))];
-        }
+      let distanceKm = null;
+      let distanceMeters = null;
+      if (hasUserCoords && Number.isFinite(Number(inst.latitude)) && Number.isFinite(Number(inst.longitude))) {
+        distanceKm = haversineKm(userLat, userLng, Number(inst.latitude), Number(inst.longitude));
+        distanceMeters = distanceKm !== null ? Math.round(distanceKm * 1000) : null;
+        if (distanceMeters !== null && distanceMeters <= 400) score += 50; // Boost within 400m campus
       }
 
-      // Smart Deduplication & Normalization
-      const results = [];
-      const seen = new Set();
-
-      const processItem = (h) => {
-        if (!h.name) return;
-        // Normalize name: remove "Nadu ", "Hospital", "and", special chars, extra spaces
-        const normName = h.name.toLowerCase()
-          .replace(/nadu\s+/gi, '')
-          .replace(/and\s+/gi, '')
-          .replace(/hospital/gi, '')
-          .replace(/college/gi, '')
-          .replace(/[^a-z0-9]/g, '')
-          .trim();
-
-        const cityKey = (h.city || '').toLowerCase().trim();
-        const key = `${normName}|${cityKey}`;
-
-        if (!seen.has(key)) {
-          seen.add(key);
-          results.push({
-            ...h,
-            verificationStatus: h.verificationStatus || 'AI-Synthesized'
-          });
-        }
+      return {
+        ...inst,
+        verificationStatus: inst.verificationStatus || sourceType,
+        aiMatchScore: Math.min(100, score),
+        distanceKm,
+        distanceMeters,
+        within400m: distanceMeters !== null ? distanceMeters <= 400 : null
       };
+    };
 
-      aiHospitals.forEach(processItem);
+    const deduped = [];
+    const seenKeys = new Set();
 
-      // Manual check for ACS fallback
-      if (results.length === 0 && trimmedQuery.toLowerCase().includes('acs')) {
-         results.push({
-            name: "ACS Medical College and Hospital",
-            shortName: "ACS Medical",
-            type: "Medical College & Hospital",
-            city: "Chennai",
-            state: "Tamil Nadu",
-            verificationStatus: "Verified",
-            hospitalId: "HSP60077"
-         });
+    const addUnique = (enriched) => {
+      const key = `${(enriched.name || '').toLowerCase().replace(/[^a-z0-9]/g, '')}|${(enriched.city || '').toLowerCase()}`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        deduped.push(enriched);
       }
+    };
 
-      return res.json(results.slice(0, 15));
-    } catch (e) {
-      console.error("AI Parse Error:", e.message);
-      res.json([]);
+    candidates.forEach(c => addUnique(scoreAndEnrich(c, c.verificationStatus || 'Verified')));
+
+    // Include curated AI directory entries matching query tokens if missing or few DB results
+    if (deduped.length < 5) {
+      CURATED_AI_INSTITUTIONS.forEach(cur => {
+        const hay = `${cur.name} ${cur.shortName} ${cur.city} ${cur.state}`.toLowerCase();
+        const matchesToken = searchTokens.some(t => hay.includes(t)) || diceSimilarity(expandedQuery, cur.name) >= 0.5;
+        if (matchesToken) {
+          addUnique(scoreAndEnrich(cur, 'AI-Verified'));
+        }
+      });
     }
+
+    // If still zero matches anywhere, synthesize a local AI candidate node from the user's input
+    if (deduped.length === 0) {
+      const formattedName = trimmedQuery
+        .split(/\s+/)
+        .map(w => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(' ');
+      addUnique(scoreAndEnrich({
+        name: /hospital|college|clinic|institute|medical/i.test(formattedName) ? formattedName : `${formattedName} Medical Centre & Hospital`,
+        city: 'India',
+        state: 'National Registry',
+        type: /college/i.test(formattedName) ? 'Medical College & Hospital' : 'Hospital',
+        ownership: /gov|govt|general|district/i.test(formattedName) ? 'Government' : 'Private',
+        verificationStatus: 'AI-Suggested'
+      }, 'AI-Suggested'));
+    }
+
+    deduped.sort((a, b) => {
+      if (a.within400m && !b.within400m) return -1;
+      if (!a.within400m && b.within400m) return 1;
+      return (b.aiMatchScore || 0) - (a.aiMatchScore || 0);
+    });
+
+    return res.json(deduped.slice(0, 15));
   } catch (error) {
+    console.error("[AI_HOSPITAL_SEARCH_ERR]", error);
     res.status(503).json({ message: "Institutional Swarm Offline" });
   }
 };

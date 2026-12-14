@@ -1,15 +1,13 @@
 import mongoose from 'mongoose';
 import User from '../models/User.js';
-import Razorpay from 'razorpay';
 import crypto from 'crypto';
 import Appointment from '../models/Appointment.js';
 import Prescription from '../models/Prescription.js';
 import Report from '../models/Report.js';
-
-const razorpay = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID || 'rzp_test_TJH58EdrShV62S',
-  key_secret: process.env.RAZORPAY_KEY_SECRET || 'uGW37UPEbvMdzmmVBuCghrpW'
-});
+import Notification from '../models/Notification.js';
+import { sendPaymentVerificationDetails } from '../utils/paymentVerificationHelper.js';
+import { getNextSequentialId } from '../utils/idGenerator.js';
+import { createAndEmitNotification } from '../utils/notificationHelper.js';
 
 export const updateVideoMeeting = async (req, res) => {
   try {
@@ -49,13 +47,56 @@ export const toggleMeetingReady = async (req, res) => {
   }
 };
 
+// Helper to calculate next sequential token for a doctor on a specific day (resets daily, starting at 1 / '001')
+const getNextDailyTokenNumber = async (doctorId, appointmentDate) => {
+  try {
+    const targetDate = appointmentDate ? new Date(appointmentDate) : new Date();
+    const startOfDay = new Date(targetDate);
+    startOfDay.setHours(0, 0, 0, 0);
+    const endOfDay = new Date(targetDate);
+    endOfDay.setHours(23, 59, 59, 999);
+
+    const docConditions = [];
+    if (doctorId) {
+      docConditions.push({ doctorId: doctorId });
+      docConditions.push({ doctorId: doctorId.toUpperCase() });
+      docConditions.push({ doctorId: doctorId.toLowerCase() });
+      if (mongoose.Types.ObjectId.isValid(doctorId)) {
+        docConditions.push({ doctorId: doctorId.toString() });
+      }
+    }
+
+    const query = {
+      date: { $gte: startOfDay, $lte: endOfDay }
+    };
+    if (docConditions.length > 0) {
+      query.$or = docConditions;
+    }
+
+    const existingToday = await Appointment.find(query).select('tokenNumber').lean();
+    if (!existingToday || existingToday.length === 0) {
+      return 1;
+    }
+
+    const validTokens = existingToday
+      .map(a => Number(a.tokenNumber))
+      .filter(t => !isNaN(t) && t >= 1 && t < 1000);
+
+    const maxToken = validTokens.length > 0 ? Math.max(...validTokens) : 0;
+    return maxToken + 1;
+  } catch (err) {
+    console.error('[TOKEN_GEN_ERROR] Fallback to 1:', err);
+    return 1;
+  }
+};
+
 export const bookOP = async (req, res) => {
   try {
     const { doctorId, department, date, time, problemDescription, consultationType, paymentMethod, fee, transactionId } = req.body;
     let patientId = req.user?.patientId || req.user?.humanId;
 
     if (!patientId) {
-      patientId = `PAT-${Math.floor(1000 + Math.random() * 9000)}`;
+      patientId = await getNextSequentialId('patient');
       await User.findByIdAndUpdate(req.user._id, { patientId });
     }
 
@@ -65,10 +106,12 @@ export const bookOP = async (req, res) => {
 
     console.log(`[BOOKING_SYNC] Initializing for Patient: ${patientId} ↔ Doctor: ${doctorId}`);
 
+    const appointmentDate = date ? new Date(date) : new Date();
+    const tokenNumber = await getNextDailyTokenNumber(doctorId, appointmentDate);
+
     // Generate secure room code
     const roomCode = `MC-${Math.random().toString(36).substring(2, 6).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
     const appointmentId = `OP-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
-    const tokenNumber = Math.floor(100 + Math.random() * 900);
     const meetingId = `MC-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
     const meetingPassword = Math.random().toString(36).substring(2, 8).toUpperCase();
 
@@ -81,7 +124,7 @@ export const bookOP = async (req, res) => {
       patientId,
       doctorId,
       specialization: department,
-      date: date ? new Date(date) : new Date(),
+      date: appointmentDate,
       time,
       tokenNumber,
       appointmentId,
@@ -91,33 +134,14 @@ export const bookOP = async (req, res) => {
       meetingId,
       meetingPassword,
       scheduledVideoTime: time,
-      paymentMethod: paymentMethod || 'Razorpay',
+      paymentMethod: paymentMethod || 'UPI',
       fee: fee || 0,
       paymentStatus: 'Pending',
       transactionId: transactionId || undefined,
       paymentScreenshot: req.file ? `/uploads/${req.file.path.replace(/\\/g, '/').split('/uploads/')[1]}` : undefined
     });
 
-    // If Razorpay, create order
-    if (newAppointment.paymentMethod === 'Razorpay' && newAppointment.fee > 0) {
-      try {
-        const options = {
-          amount: newAppointment.fee * 100, // amount in paise
-          currency: "INR",
-          receipt: appointmentId,
-        };
-        const order = await razorpay.orders.create(options);
-        newAppointment.razorpayOrderId = order.id;
-        console.log(`[PAYMENT_NODE] Razorpay Order Generated: ${order.id}`);
-      } catch (rzpErr) {
-        console.error(`[PAYMENT_NODE_FAIL] Razorpay Handshake Error:`, rzpErr.message);
-        // We don't crash the whole booking, just notify or fallback
-        return res.status(503).json({
-          success: false,
-          message: "Payment gateway node busy. Please try another method or try again."
-        });
-      }
-    } else if (newAppointment.paymentMethod === 'UPI') {
+    if (newAppointment.paymentMethod === 'UPI') {
         newAppointment.paymentStatus = 'Verifying';
         console.log(`[PAYMENT_NODE] Manual UPI verification requested for UTR: ${transactionId}`);
     } else if (['PayPal', 'Card', 'Wallet'].includes(newAppointment.paymentMethod)) {
@@ -125,13 +149,34 @@ export const bookOP = async (req, res) => {
     }
 
     await newAppointment.save();
-    console.log(`[BOOKING_SUCCESS] Slot Synchronized: ${appointmentId}`);
+    console.log(`[BOOKING_SUCCESS] Slot Synchronized: ${appointmentId} (Token #${String(tokenNumber).padStart(3, '0')})`);
+
+    // Create real-time system notifications for patient and doctor
+    try {
+      const formattedTokenStr = String(tokenNumber).padStart(3, '0');
+      await createAndEmitNotification({
+        req,
+        targetUser: req.user,
+        targetId: req.user._id.toString(),
+        title: 'Consultation Booked',
+        message: `Your OP Token #${formattedTokenStr} is confirmed for ${new Date(newAppointment.date).toLocaleDateString()} at ${time}.`,
+        type: 'appointment'
+      });
+      await createAndEmitNotification({
+        req,
+        targetId: doctorId,
+        title: 'New Appointment Scheduled',
+        message: `${req.user.name || 'A patient'} booked OP Token #${formattedTokenStr} for ${new Date(newAppointment.date).toLocaleDateString()} at ${time}.`,
+        type: 'appointment'
+      });
+    } catch (notifErr) {
+      console.warn('[NOTIF_WARN] Could not create booking notification:', notifErr.message);
+    }
 
     res.status(201).json({
       success: true,
       message: 'OP Booked Successfully',
-      appointment: newAppointment,
-      razorpayOrderId: newAppointment.razorpayOrderId
+      appointment: newAppointment
     });
   } catch (error) {
     console.error(`[BOOKING_FATAL_ERROR] Node Sync Failure:`, error);
@@ -147,9 +192,11 @@ export const generateManualToken = async (req, res) => {
     const patient = await User.findOne({ patientId, role: 'patient' });
     if (!patient) return res.status(404).json({ message: 'Patient not found in registry' });
 
+    const appointmentDate = new Date();
+    const tokenNumber = await getNextDailyTokenNumber(doctorId, appointmentDate);
+
     const roomCode = `MC-${Math.random().toString(36).substring(2, 6).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
     const appointmentId = `OP-MAN-${Date.now()}`;
-    const tokenNumber = Math.floor(100 + Math.random() * 900);
     const meetingId = `MC-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
     const meetingPassword = Math.random().toString(36).substring(2, 8).toUpperCase();
     const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -158,7 +205,7 @@ export const generateManualToken = async (req, res) => {
       patientId,
       doctorId,
       specialization: department,
-      date: new Date(),
+      date: appointmentDate,
       time,
       tokenNumber,
       appointmentId,
@@ -175,9 +222,25 @@ export const generateManualToken = async (req, res) => {
 
     await newAppointment.save();
 
+    const formattedTokenStr = String(tokenNumber).padStart(3, '0');
+    await createAndEmitNotification({
+      req,
+      targetId: patientId,
+      title: 'OP Token Generated',
+      message: `Manual OP Token #${formattedTokenStr} has been generated for your consultation.`,
+      type: 'appointment'
+    });
+    await createAndEmitNotification({
+      req,
+      targetId: doctorId,
+      title: 'New OP Token Assigned',
+      message: `OP Token #${formattedTokenStr} (${isEmergency ? 'EMERGENCY' : 'Standard'}) assigned to your queue.`,
+      type: 'appointment'
+    });
+
     res.status(201).json({
       success: true,
-      message: `Token #${tokenNumber} Generated Successfully`,
+      message: `Token #${formattedTokenStr} Generated Successfully`,
       appointment: newAppointment
     });
   } catch (error) {
@@ -189,6 +252,7 @@ export const getDoctorQueue = async (req, res) => {
   try {
     const docId = req.user.doctorId;
     const docMongoId = req.user._id ? req.user._id.toString() : null;
+    const { date } = req.query;
 
     const matchConditions = [];
     if (docId) {
@@ -204,19 +268,37 @@ export const getDoctorQueue = async (req, res) => {
       return res.json([]);
     }
 
-    const queue = await Appointment.find({
-      $or: matchConditions
-    }).sort({ createdAt: -1 });
+    const query = { $or: matchConditions };
 
-    // Enrich with patient names
-    const enrichedQueue = await Promise.all(queue.map(async (app) => {
+    if (date) {
+      const targetDate = new Date(date);
+      if (!isNaN(targetDate.getTime())) {
+        const startOfDay = new Date(targetDate);
+        startOfDay.setHours(0, 0, 0, 0);
+        const endOfDay = new Date(targetDate);
+        endOfDay.setHours(23, 59, 59, 999);
+
+        query.date = { $gte: startOfDay, $lte: endOfDay };
+      }
+    }
+
+    const queue = await Appointment.find(query).sort({ date: -1, tokenNumber: 1, createdAt: -1 });
+
+    const seen = new Set();
+    const enrichedQueue = [];
+    for (const app of queue) {
+      const key = app._id ? app._id.toString() : app.appointmentId;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
       const patient = await User.findOne({ patientId: app.patientId });
-      return {
+      enrichedQueue.push({
         ...app._doc,
         patientName: patient?.name || app.patientName || 'Unknown Patient',
+        patientPhone: patient?.phone || '',
         age: 30
-      };
-    }));
+      });
+    }
 
     res.json(enrichedQueue);
   } catch (error) {
@@ -229,18 +311,37 @@ export const getGlobalQueue = async (req, res) => {
     const AppointmentModel = mongoose.model('Appointment');
     const UserModel = mongoose.model('User');
 
-    console.log('[QUEUE_SYNC] Probing global clinical queue...');
-    const queue = await AppointmentModel.find({
-      status: { $in: ['Pending', 'Accepted', 'Live'] }
-    }).sort({ date: 1, createdAt: 1 }).lean();
+    const { status } = req.query;
+    const filter = {};
+    if (status && status !== 'all') {
+      filter.status = status;
+    }
+
+    console.log('[QUEUE_SYNC] Probing global clinical queue with filter:', filter);
+    const queue = await AppointmentModel.find(filter)
+      .sort({ date: -1, tokenNumber: 1, createdAt: -1 })
+      .lean();
 
     const enriched = await Promise.all(queue.map(async (app) => {
-      const patient = await UserModel.findOne({ patientId: app.patientId }).select('name').lean();
-      const doctor = await UserModel.findOne({ doctorId: app.doctorId }).select('name').lean();
+      const patientCond = [{ patientId: app.patientId }];
+      if (mongoose.Types.ObjectId.isValid(app.patientId)) {
+        patientCond.push({ _id: app.patientId });
+      }
+      const patient = await UserModel.findOne({ $or: patientCond }).select('name phone email').lean();
+
+      const doctorCond = [{ doctorId: app.doctorId }];
+      if (mongoose.Types.ObjectId.isValid(app.doctorId)) {
+        doctorCond.push({ _id: app.doctorId });
+      }
+      const doctor = await UserModel.findOne({ $or: doctorCond }).select('name specialization').lean();
+
       return {
         ...app,
-        patientName: patient?.name || 'Unknown Node',
-        doctorName: doctor?.name || 'Awaiting Specialist'
+        patientName: patient?.name || 'Valued Patient',
+        patientPhone: patient?.phone || '',
+        patientEmail: patient?.email || '',
+        doctorName: doctor?.name || 'Specialist Physician',
+        specialization: app.specialization || doctor?.specialization || 'General OPD'
       };
     }));
 
@@ -262,7 +363,13 @@ export const getPatientAppointments = async (req, res) => {
 
     const appointments = await Appointment.find({ patientId }).sort({ date: -1, createdAt: -1 });
 
-    const enriched = await Promise.all(appointments.map(async (app) => {
+    const seen = new Set();
+    const enriched = [];
+    for (const app of appointments) {
+      const key = app._id ? app._id.toString() : app.appointmentId;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
       let doctor = null;
       if (app.doctorId) {
         doctor = await User.findOne({
@@ -283,12 +390,12 @@ export const getPatientAppointments = async (req, res) => {
         }).select('name').lean();
       }
 
-      return {
+      enriched.push({
         ...app._doc,
         doctorName: doctor?.name || app.doctorName || (app.specialization ? `Dr. Specialist (${app.specialization})` : 'Dr. Specialist'),
         patientName: patient?.name || app.patientName || 'Patient Node'
-      };
-    }));
+      });
+    }
 
     res.json(enriched);
   } catch (error) {
@@ -427,6 +534,23 @@ export const acceptAppointment = async (req, res) => {
     if (!appointment) {
       appointment = await Appointment.findOneAndUpdate({ appointmentId: id }, { status: 'Accepted' }, { new: true });
     }
+
+    if (appointment) {
+      const tokenStr = String(appointment.tokenNumber || '1').padStart(3, '0');
+      const doctorTitle = req.user?.name ? `Dr. ${req.user.name.replace(/^Dr\.?\s*/i, '')}` : 'Your Specialist';
+      await createAndEmitNotification({
+        req,
+        targetId: appointment.patientId,
+        title: 'Consultation Approved',
+        message: `${doctorTitle} has approved your consultation #${tokenStr} (Room: ${appointment.roomCode || 'TBD'}).`,
+        type: 'appointment'
+      });
+      const io = req.app?.get('io');
+      if (io && appointment.patientId) {
+        io.to(String(appointment.patientId)).emit('appointment-updated', appointment);
+      }
+    }
+
     res.json({ success: true, appointment });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -448,6 +572,19 @@ export const startConsultation = async (req, res) => {
         ]
       }, { status: 'Live' }, { new: true });
     }
+
+    if (appointment) {
+      const tokenStr = String(appointment.tokenNumber || '1').padStart(3, '0');
+      const doctorTitle = req.user?.name ? `Dr. ${req.user.name.replace(/^Dr\.?\s*/i, '')}` : 'Your Specialist';
+      await createAndEmitNotification({
+        req,
+        targetId: appointment.patientId,
+        title: 'Consultation Started (Live)',
+        message: `${doctorTitle} has started consultation #${tokenStr}. Join now using Room ${appointment.roomCode || ''}.`,
+        type: 'appointment'
+      });
+    }
+
     res.json({ success: true, appointment });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -478,6 +615,15 @@ export const endConsultation = async (req, res) => {
 
     if (!appointment) return res.status(404).json({ message: 'Appointment node not found' });
 
+    const tokenStr = String(appointment.tokenNumber || '1').padStart(3, '0');
+    await createAndEmitNotification({
+      req,
+      targetId: appointment.patientId,
+      title: `Consultation ${appointment.status || 'Completed'}`,
+      message: `Consultation #${tokenStr} marked as ${appointment.status || 'Completed'}.`,
+      type: 'appointment'
+    });
+
     res.json({ success: true, appointment });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -486,19 +632,43 @@ export const endConsultation = async (req, res) => {
 
 export const getDoctorHistory = async (req, res) => {
   try {
-    const doctorId = req.user.doctorId;
-    const history = await Appointment.find({
-      doctorId,
-      status: { $in: ['Completed', 'Cancelled'] }
-    }).sort({ endedAt: -1 });
+    const docId = req.user.doctorId;
+    const docHumanId = req.user.humanId;
+    const docMongoId = req.user._id ? req.user._id.toString() : null;
 
-    const enriched = await Promise.all(history.map(async (app) => {
-      const patient = await User.findOne({ patientId: app.patientId });
-      return {
+    const matchConditions = [];
+    if (docId) matchConditions.push({ doctorId: docId });
+    if (docHumanId) matchConditions.push({ doctorId: docHumanId });
+    if (docMongoId) matchConditions.push({ doctorId: docMongoId });
+
+    if (matchConditions.length === 0) {
+      return res.json([]);
+    }
+
+    const history = await Appointment.find({
+      $or: matchConditions
+    }).sort({ date: -1, createdAt: -1 });
+
+    const seen = new Set();
+    const enriched = [];
+    for (const app of history) {
+      const key = app._id ? app._id.toString() : app.appointmentId;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const patient = await User.findOne({
+        $or: [
+          { patientId: app.patientId },
+          { humanId: app.patientId },
+          { _id: mongoose.Types.ObjectId.isValid(app.patientId) ? app.patientId : null }
+        ].filter(Boolean)
+      });
+      enriched.push({
         ...app._doc,
-        patientName: patient?.name || 'Unknown Patient'
-      };
-    }));
+        patientName: patient?.name || app.patientName || 'Patient',
+        patientPhone: patient?.phone || ''
+      });
+    }
 
     res.json(enriched);
   } catch (error) {
@@ -559,18 +729,32 @@ export const updatePaymentStatus = async (req, res) => {
     const { id } = req.params;
     const { status } = req.body;
 
-    const appointment = await Appointment.findByIdAndUpdate(
-      id,
-      { paymentStatus: status || 'Paid' },
-      { new: true }
-    );
-
+    const appointment = await Appointment.findById(id);
     if (!appointment) return res.status(404).json({ message: 'Appointment not found' });
 
-    // If paid, we can also auto-accept the appointment if it's pending
-    if (appointment.paymentStatus === 'Paid' && appointment.status === 'Pending') {
-       appointment.status = 'Accepted';
-       await appointment.save();
+    appointment.paymentStatus = status || 'Paid';
+
+    // If paid, ensure accepted status, room credentials, and trigger notifications
+    if (appointment.paymentStatus === 'Paid') {
+      if (appointment.status === 'Pending') {
+        appointment.status = 'Accepted';
+      }
+      if (!appointment.roomCode) {
+        appointment.roomCode = `MC-${Math.random().toString(36).substring(2, 6).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`;
+      }
+      if (!appointment.meetingId) {
+        appointment.meetingId = `NODE-${(appointment.appointmentId || appointment._id.toString()).slice(-6).toUpperCase()}`;
+      }
+      if (!appointment.meetingPassword) {
+        appointment.meetingPassword = 'MC' + Math.floor(1000 + Math.random() * 9000);
+      }
+      if (!appointment.scheduledVideoTime) {
+        appointment.scheduledVideoTime = appointment.time || '09:00 AM';
+      }
+      await appointment.save();
+      await sendPaymentVerificationDetails(appointment, req.app.get('io'));
+    } else {
+      await appointment.save();
     }
 
     res.json({
@@ -579,40 +763,8 @@ export const updatePaymentStatus = async (req, res) => {
       appointment
     });
   } catch (error) {
+    console.error(`[UPDATE_PAYMENT_STATUS_ERR]:`, error);
     res.status(500).json({ message: error.message });
   }
 };
 
-export const verifyRazorpayPayment = async (req, res) => {
-  try {
-    const { razorpay_order_id, razorpay_payment_id, razorpay_signature, appointmentId } = req.body;
-
-    const sign = razorpay_order_id + "|" + razorpay_payment_id;
-    const expectedSign = crypto
-      .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET || 'your_secret')
-      .update(sign.toString())
-      .digest("hex");
-
-    if (razorpay_signature === expectedSign) {
-      const appointment = await Appointment.findOneAndUpdate(
-        { appointmentId },
-        {
-          paymentStatus: 'Paid',
-          razorpayPaymentId: razorpay_payment_id,
-          razorpaySignature: razorpay_signature
-        },
-        { new: true }
-      );
-
-      return res.status(200).json({
-        success: true,
-        message: "Payment verified successfully",
-        appointment
-      });
-    } else {
-      return res.status(400).json({ success: false, message: "Invalid signature sent!" });
-    }
-  } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
-  }
-};

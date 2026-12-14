@@ -23,7 +23,9 @@ export async function dispatchToClinicalML({
   fileType,
   category = 'General',
   extractedText = '',
-  structuredResults = []
+  structuredResults = [],
+  documentType = '',
+  isRadiographFilm = false
 }) {
   try {
     const controller = new AbortController();
@@ -38,7 +40,9 @@ export async function dispatchToClinicalML({
         fileType,
         category,
         extractedText,
-        structuredResults
+        structuredResults,
+        documentType,
+        isRadiographFilm: Boolean(isRadiographFilm)
       }),
       signal: controller.signal
     });

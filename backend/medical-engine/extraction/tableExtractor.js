@@ -18,6 +18,11 @@ export function extractTableRows(lines) {
       continue;
     }
 
+    // Filter out numbered section headings without test values (e.g., "1. Complete Blood Count (CBC)", "2. Kidney Function & Electrolytes")
+    if (/^\s*\d+\.\s+[A-Za-z\s&(),/–-]+$/.test(text) && !/[–-]\s*\d+/.test(text) && !/\b(?:mg\/dL|g\/dL|mmol\/L|U\/L|%|fL|pg)\b/i.test(text)) {
+      continue;
+    }
+
     // Look for lines that contain numbers, units, or status flags
     const hasNumeric = /\d+\.?\d*/.test(text);
     const hasQualitative = /\b(?:Negative|Positive|Nil|Normal|Reactive|Non-Reactive|Disrupted|Displaced)\b/i.test(text);

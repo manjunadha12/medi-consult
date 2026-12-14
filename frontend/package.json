@@ -16,7 +16,7 @@
     "@capacitor/browser": "^5.2.1",
     "@capacitor/core": "^5.0.0",
     "@capacitor/local-notifications": "^5.0.8",
-    "@paypal/react-paypal-js": "^10.2.0",
+    "@codetrix-studio/capacitor-google-auth": "^3.3.6",
     "@radix-ui/react-slot": "^1.0.2",
     "@react-google-maps/api": "^2.20.8",
     "@react-oauth/google": "^0.13.5",

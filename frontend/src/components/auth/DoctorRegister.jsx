@@ -221,17 +221,27 @@ const DoctorRegister = () => {
     );
   };
 
+  const MAX_CAMPUS_RADIUS_METERS = 400;
+
   const calculateDistance = (lat1, lon1, lat2, lon2) => {
-    if (!lat1 || !lon1 || !lat2 || !lon2) return 999;
+    if (!Number.isFinite(Number(lat1)) || !Number.isFinite(Number(lon1)) || !Number.isFinite(Number(lat2)) || !Number.isFinite(Number(lon2))) {
+      return null;
+    }
     const R = 6371;
-    const dLat = (lat2 - lat1) * (Math.PI / 180);
-    const dLon = (lon2 - lon1) * (Math.PI / 180);
+    const dLat = (Number(lat2) - Number(lat1)) * (Math.PI / 180);
+    const dLon = (Number(lon2) - Number(lon1)) * (Math.PI / 180);
     const a =
       Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-      Math.cos(lat1 * (Math.PI / 180)) * Math.cos(lat2 * (Math.PI / 180)) *
+      Math.cos(Number(lat1) * (Math.PI / 180)) * Math.cos(Number(lat2) * (Math.PI / 180)) *
       Math.sin(dLon / 2) * Math.sin(dLon / 2);
     const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
     return R * c;
+  };
+
+  const formatDistanceText = (meters) => {
+    if (meters === null || meters === undefined || !Number.isFinite(meters)) return '';
+    if (meters < 1000) return `${Math.round(meters)} m`;
+    return `${(meters / 1000).toFixed(2)} km (${Math.round(meters).toLocaleString()} m)`;
   };
 
   const verifyLocation = () => {
@@ -280,14 +290,18 @@ const DoctorRegister = () => {
     const timer = setTimeout(async () => {
       setIsSearching(true);
       try {
-        const { data } = await api.post('/ai/search-hospital', { query: instQuery });
+        const { data } = await api.post('/ai/search-hospital', {
+          query: instQuery,
+          lat: currentLocation?.lat,
+          lng: currentLocation?.lng
+        });
         const results = Array.isArray(data) ? data : [];
 
         // Map backend results to the suggestion format
         const mappedResults = results.map(inst => ({
           ...inst,
-          score: inst.verificationStatus === 'Verified' ? 100 : 80,
-          matchType: inst.verificationStatus === 'Verified' ? "Verified Node" : "AI Neural"
+          score: inst.aiMatchScore ?? (inst.verificationStatus === 'Verified' ? 100 : 80),
+          matchType: inst.verificationStatus || 'AI Neural'
         }));
 
         setInstSuggestions(mappedResults);
@@ -298,9 +312,9 @@ const DoctorRegister = () => {
         setIsSearching(false);
         setFocusedIndex(-1);
       }
-    }, 500);
+    }, 350);
     return () => clearTimeout(timer);
-  }, [instQuery]);
+  }, [instQuery, currentLocation?.lat, currentLocation?.lng]);
 
   const handleChange = (e) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
@@ -417,10 +431,12 @@ const DoctorRegister = () => {
     else if (e.key === 'Escape') setShowInstDropdown(false);
   };
 
-  const distanceToHosp = (currentLocation && hospitalDetails && hospitalDetails.lat && hospitalDetails.lng) 
-    ? calculateDistance(currentLocation.lat, currentLocation.lng, hospitalDetails.lat, hospitalDetails.lng) 
+  const hasBothCoords = Boolean(currentLocation && hospitalDetails && Number.isFinite(Number(hospitalDetails.lat)) && Number.isFinite(Number(hospitalDetails.lng)));
+  const distanceToHosp = hasBothCoords
+    ? calculateDistance(currentLocation.lat, currentLocation.lng, hospitalDetails.lat, hospitalDetails.lng)
     : null;
-  const isLocationMatched = distanceToHosp !== null && distanceToHosp <= 5;
+  const distanceMeters = distanceToHosp !== null ? Math.round(distanceToHosp * 1000) : null;
+  const isLocationMatched = !hasBothCoords || (distanceMeters !== null && distanceMeters <= MAX_CAMPUS_RADIUS_METERS);
 
   const handleFileChange = (docName, file) => {
     if (file && file.size > 10 * 1024 * 1024) return toast.error("File size exceeds 10MB node limit");
@@ -460,8 +476,8 @@ const DoctorRegister = () => {
         return toast.error(data.message || "Institutional affiliation mismatch. Progression halted.");
       }
 
-      if (currentLocation && distanceToHosp !== null && distanceToHosp > 5) {
-        return toast.error(`Geospatial Link Warning: You are ${distanceToHosp.toFixed(1)}km away from the verified campus (${hospitalDetails.name}). Proximity check failed.`);
+      if (hasBothCoords && !isLocationMatched) {
+        return toast.error(`Geospatial Link Warning: You are ${formatDistanceText(distanceMeters)} from ${hospitalDetails.name}. Must be within ${MAX_CAMPUS_RADIUS_METERS} m to verify campus presence.`);
       }
 
       setInstValidationError(null);
@@ -558,22 +574,85 @@ const DoctorRegister = () => {
                      </div>
 
                      <div className="space-y-4 relative text-left" ref={instDropdownRef}>
-                        <div className="flex items-center justify-between text-left"><h3 className="text-[10px] font-black text-blue-500 uppercase tracking-[0.3em] flex items-center gap-2 text-left"><Building size={14}/> Institutional Node</h3><div className="flex items-center gap-2 text-left"><div className={`w-2 h-2 rounded-full ${currentLocation ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300'}`}></div><span className={`text-[8px] font-black uppercase tracking-widest ${currentLocation ? 'text-emerald-500' : 'text-zinc-500'}`}>{currentLocation ? 'GPS Active' : 'GPS Offline'}</span></div></div>
-                        {!currentLocation && (<button type="button" onClick={verifyLocation} disabled={locationVerifying} className="w-full p-4 bg-white/5 border border-dashed border-white/10 rounded-[20px] flex items-center justify-center gap-3 hover:bg-white/10 transition-all">{locationVerifying ? <Loader2 size={16} className="animate-spin text-blue-500" /> : <MapPin size={16} />}<span className="text-[9px] font-black text-zinc-400 uppercase tracking-widest">Verify Physical Presence</span></button>)}
-                        <div className="relative group text-left">
-                           <label className="text-[8px] font-black text-zinc-400 uppercase tracking-widest ml-1 block mb-2 text-left">Search Institution</label>
-                           <div className="relative text-left"><SearchIcon className="absolute left-4 top-1/2 -translate-y-1/2 text-zinc-500 w-4 h-4" /><input value={instQuery} onFocus={() => { setShowInstDropdown(true); if (!currentLocation && !locationVerifying) verifyLocation(); }} onKeyDown={handleKeyDown} onChange={(e) => { setInstQuery(e.target.value); setShowInstDropdown(true); }} placeholder="E.g. Apollo, Narayana..." className="w-full pl-11 pr-12 py-4 bg-white/5 border border-white/10 rounded-[20px] outline-none focus:border-blue-500 focus:bg-white/10 font-black text-xs uppercase tracking-widest shadow-inner transition-all text-white" />{isSearching && <Loader2 className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 animate-spin text-blue-500" />}</div>
+                        <div className="flex items-center justify-between text-left flex-wrap gap-2">
+                          <h3 className="text-[10px] font-black text-blue-500 uppercase tracking-[0.3em] flex items-center gap-2 text-left">
+                            <Building size={14}/> Institutional Node <span className="px-2 py-0.5 rounded-full bg-blue-500/10 border border-blue-500/20 text-[8px] text-blue-400">AI Search • 400m Check</span>
+                          </h3>
+                          <div className="flex items-center gap-2 text-left">
+                            <div className={`w-2 h-2 rounded-full ${currentLocation ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300'}`}></div>
+                            <span className={`text-[8px] font-black uppercase tracking-widest ${currentLocation ? 'text-emerald-500' : 'text-zinc-500'}`}>{currentLocation ? `GPS Active (${currentLocation.lat.toFixed(4)}, ${currentLocation.lng.toFixed(4)})` : 'GPS Offline'}</span>
+                          </div>
                         </div>
-                        {showInstDropdown && (instSuggestions.length > 0 || instQuery.length >= 2) && !isSearching && (<div className="absolute z-[100] left-0 right-0 mt-2 bg-[#0A0A0C] border border-white/10 rounded-[20px] shadow-2xl max-h-[300px] overflow-y-auto custom-scrollbar">{instSuggestions.map((inst, i) => (<div key={i} onClick={() => handleInstSelect(inst)} className={`p-4 cursor-pointer border-b border-white/5 last:border-0 transition-all flex gap-4 text-left ${focusedIndex === i ? 'bg-white/10' : 'hover:bg-white/5'}`}><div className={`w-10 h-10 rounded-[20px] border flex items-center justify-center ${focusedIndex === i ? 'bg-blue-600 text-white' : 'bg-white/5 text-blue-500'}`}><Building size={18} /></div><div className="flex-1 overflow-hidden text-left"><h4 className="text-sm font-black text-white uppercase">{highlightMatch(inst.name, instQuery)}</h4><p className="text-[9px] font-black text-blue-400 uppercase">{inst.type}</p><p className="text-[8px] font-bold text-zinc-500 uppercase flex items-center gap-1"><MapPin size={8}/> {inst.city}</p></div></div>))}</div>)}
+                        {!currentLocation && (<button type="button" onClick={verifyLocation} disabled={locationVerifying} className="w-full p-4 bg-white/5 border border-dashed border-white/10 rounded-[20px] flex items-center justify-center gap-3 hover:bg-white/10 transition-all">{locationVerifying ? <Loader2 size={16} className="animate-spin text-blue-500" /> : <MapPin size={16} />}<span className="text-[9px] font-black text-zinc-400 uppercase tracking-widest">Verify Physical Presence (Required for 400m Check)</span></button>)}
+                        <div className="relative group text-left">
+                           <label className="text-[8px] font-black text-zinc-400 uppercase tracking-widest ml-1 block mb-2 text-left">AI Search Institution (Name, Acronym like AIIMS/CMC/SRM, or City)</label>
+                           <div className="relative text-left"><Sparkles className="absolute left-4 top-1/2 -translate-y-1/2 text-blue-500 w-4 h-4" /><input value={instQuery} onFocus={() => { setShowInstDropdown(true); if (!currentLocation && !locationVerifying) verifyLocation(); }} onKeyDown={handleKeyDown} onChange={(e) => { setInstQuery(e.target.value); setShowInstDropdown(true); }} placeholder="AI Search: Apollo, Saveetha, AIIMS, Chennai..." className="w-full pl-11 pr-12 py-4 bg-white/5 border border-white/10 rounded-[20px] outline-none focus:border-blue-500 focus:bg-white/10 font-black text-xs uppercase tracking-widest shadow-inner transition-all text-white" />{isSearching && <Loader2 className="absolute right-4 top-1/2 -translate-y-1/2 w-4 h-4 animate-spin text-blue-500" />}</div>
+                        </div>
+                        {showInstDropdown && (instSuggestions.length > 0 || instQuery.length >= 2) && !isSearching && (
+                          <div className="absolute z-[100] left-0 right-0 mt-2 bg-[#0A0A0C] border border-white/10 rounded-[20px] shadow-2xl max-h-[300px] overflow-y-auto custom-scrollbar">
+                            {instSuggestions.map((inst, i) => {
+                              const instLat = inst.latitude ?? inst.lat;
+                              const instLng = inst.longitude ?? inst.lng;
+                              const itemMeters = inst.distanceMeters !== undefined && inst.distanceMeters !== null
+                                ? inst.distanceMeters
+                                : (currentLocation && Number.isFinite(Number(instLat)) && Number.isFinite(Number(instLng))
+                                  ? Math.round(calculateDistance(currentLocation.lat, currentLocation.lng, instLat, instLng) * 1000)
+                                  : null);
+                              return (
+                                <div key={i} onClick={() => handleInstSelect(inst)} className={`p-4 cursor-pointer border-b border-white/5 last:border-0 transition-all flex gap-4 text-left ${focusedIndex === i ? 'bg-white/10' : 'hover:bg-white/5'}`}>
+                                  <div className={`w-10 h-10 rounded-[20px] border flex items-center justify-center shrink-0 ${focusedIndex === i ? 'bg-blue-600 text-white' : 'bg-white/5 text-blue-500'}`}><Building size={18} /></div>
+                                  <div className="flex-1 overflow-hidden text-left">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <h4 className="text-sm font-black text-white uppercase truncate">{highlightMatch(inst.name, instQuery)}</h4>
+                                      <span className="text-[8px] font-black uppercase px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/20 shrink-0">{inst.matchType || 'AI'}</span>
+                                    </div>
+                                    <p className="text-[9px] font-black text-blue-400 uppercase">{inst.type}</p>
+                                    <div className="flex items-center justify-between gap-2 mt-1">
+                                      <p className="text-[8px] font-bold text-zinc-500 uppercase flex items-center gap-1"><MapPin size={8}/> {inst.city}{inst.state ? `, ${inst.state}` : ''}</p>
+                                      {itemMeters !== null && (
+                                        <span className={`text-[8px] font-black uppercase ${itemMeters <= 400 ? 'text-emerald-400' : 'text-amber-400'}`}>
+                                          {formatDistanceText(itemMeters)} {itemMeters <= 400 ? '• ≤400m' : ''}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                         {hospitalDetails && (
                           <div className="p-5 bg-blue-500/5 border border-blue-500/20 rounded-[20px] space-y-4 text-left relative overflow-hidden">
-                             <div className="flex justify-between items-start relative z-10 text-left"><div><h4 className="text-xs font-black text-white uppercase">{hospitalDetails.name}</h4><p className="text-[8px] font-bold text-zinc-500 uppercase flex items-center gap-1 mt-1"><MapPin size={8}/> {hospitalDetails.address}</p></div><button type="button" onClick={() => {setHospitalDetails(null); setInstQuery(''); setInstValidationError(null);}} className="p-1.5 bg-white/5 rounded-[20px] border border-white/10 text-zinc-400 hover:text-red-400"><X size={14}/></button></div>
-                             <div className={`p-3 rounded-[20px] border flex items-center justify-between ${!instValidationError && (!currentLocation || isLocationMatched) ? 'bg-emerald-500/10 border-emerald-500/20' : 'bg-rose-500/10 border-rose-500/20'}`}><div className="flex items-center gap-2 text-left"><div className={`w-6 h-6 rounded-[20px] flex items-center justify-center ${!instValidationError && (!currentLocation || isLocationMatched) ? 'bg-emerald-500 text-white' : 'bg-rose-500 text-white'}`}><MapPin size={12} /></div><div><p className="text-[7px] font-black text-zinc-400 uppercase">Geospatial Link</p><p className={`text-[9px] font-black uppercase ${!instValidationError && (!currentLocation || isLocationMatched) ? 'text-emerald-400' : 'text-rose-400'}`}>{instValidationError ? instValidationError : (currentLocation ? `Distance: ${distanceToHosp?.toFixed(2)} km` : 'Campus Verified • Ready for Phase 2')}</p></div></div><button type="button" onClick={verifyLocation} className="text-[7px] font-black uppercase bg-white/5 px-2.5 py-1 rounded-[20px] border border-white/10 text-blue-400">Re-Sync</button></div>
+                             <div className="flex justify-between items-start relative z-10 text-left">
+                               <div>
+                                 <h4 className="text-xs font-black text-white uppercase">{hospitalDetails.name}</h4>
+                                 <p className="text-[8px] font-bold text-zinc-500 uppercase flex items-center gap-1 mt-1"><MapPin size={8}/> {hospitalDetails.address || `${hospitalDetails.city || ''}${hospitalDetails.state ? `, ${hospitalDetails.state}` : ''}`}</p>
+                               </div>
+                               <button type="button" onClick={() => {setHospitalDetails(null); setInstQuery(''); setInstValidationError(null);}} className="p-1.5 bg-white/5 rounded-[20px] border border-white/10 text-zinc-400 hover:text-red-400"><X size={14}/></button>
+                             </div>
+                             <div className={`p-3.5 rounded-[20px] border flex items-center justify-between gap-3 ${!instValidationError && isLocationMatched ? 'bg-emerald-500/10 border-emerald-500/20' : 'bg-rose-500/10 border-rose-500/20'}`}>
+                               <div className="flex items-center gap-3 text-left">
+                                 <div className={`w-8 h-8 rounded-[20px] flex items-center justify-center shrink-0 ${!instValidationError && isLocationMatched ? 'bg-emerald-500 text-white' : 'bg-rose-500 text-white'}`}><MapPin size={14} /></div>
+                                 <div>
+                                   <p className="text-[7px] font-black text-zinc-400 uppercase tracking-widest">Geospatial Distance Calculator (Max {MAX_CAMPUS_RADIUS_METERS} m)</p>
+                                   <p className={`text-[10px] font-black uppercase mt-0.5 ${!instValidationError && isLocationMatched ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                     {instValidationError
+                                       ? instValidationError
+                                       : hasBothCoords
+                                         ? (isLocationMatched
+                                             ? `Distance: ${formatDistanceText(distanceMeters)} — Within 400 m Limit`
+                                             : `Distance: ${formatDistanceText(distanceMeters)} — Too Far (+${(distanceMeters - MAX_CAMPUS_RADIUS_METERS).toLocaleString()} m over 400 m)`)
+                                         : (currentLocation ? 'GPS Active • Campus Coordinates Not Indexed' : 'Enable GPS to Calculate 400 m Distance')}
+                                   </p>
+                                 </div>
+                               </div>
+                               <button type="button" onClick={verifyLocation} className="text-[8px] font-black uppercase bg-white/5 px-3 py-1.5 rounded-[20px] border border-white/10 text-blue-400 shrink-0 hover:bg-white/10">Recalc</button>
+                             </div>
                           </div>
                         )}
                      </div>
 
-                     <button type="button" onClick={handleNextStep} disabled={!hospitalDetails || !!instValidationError || (currentLocation && !isLocationMatched)} className={`w-full py-4 rounded-[20px] font-black text-xs uppercase tracking-[0.2em] flex items-center justify-center gap-3 mt-4 ${hospitalDetails && !instValidationError && (!currentLocation || isLocationMatched) ? 'bg-blue-600 text-white shadow-blue-500/25 shadow-xl' : 'bg-white/5 text-zinc-600 cursor-not-allowed border border-white/5'}`}>Initialize Phase 2 <ArrowRight size={18}/></button>
+                     <button type="button" onClick={handleNextStep} disabled={!hospitalDetails || !!instValidationError || (hasBothCoords && !isLocationMatched)} className={`w-full py-4 rounded-[20px] font-black text-xs uppercase tracking-[0.2em] flex items-center justify-center gap-3 mt-4 ${hospitalDetails && !instValidationError && isLocationMatched ? 'bg-blue-600 text-white shadow-blue-500/25 shadow-xl' : 'bg-white/5 text-zinc-600 cursor-not-allowed border border-white/5'}`}>Initialize Phase 2 <ArrowRight size={18}/></button>
                    </>
                  ) : (
                    <>

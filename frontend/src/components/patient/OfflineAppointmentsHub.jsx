@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import Navbar from '../common/Navbar';
 import useStore from '../../store/useStore';
 import api from '../../utils/api';
+import { openDocumentUrl } from '../../utils/mobileActions';
 import {
   Building2, Calendar, Clock, MapPin, QrCode, FileText,
   Printer, X, ChevronRight, Phone, Navigation, AlertCircle,
@@ -69,7 +70,7 @@ const OfflineAppointmentsHub = () => {
 
   const openDirections = (hospName, city) => {
     const query = encodeURIComponent(`${hospName}, ${city}`);
-    window.open(`https://www.google.com/maps/search/?api=1&query=${query}`, '_blank');
+    openDocumentUrl(`https://www.google.com/maps/search/?api=1&query=${query}`);
   };
 
   const handlePrintSlip = () => {

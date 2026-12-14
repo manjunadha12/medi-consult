@@ -7,10 +7,12 @@ import { toast } from 'react-hot-toast';
 import {
   Shield, Users, User as UserIcon, BarChart3, ArrowRight, Mail, Lock, Eye,
   EyeOff, UserPlus, Sparkles, ShieldCheck as ShieldCheckIcon, CheckCircle2, Heart, Activity,
-  Globe, Headphones, Plus, ChevronRight, Stethoscope, Clipboard, Brain, Dna, Loader2
+  Globe, Headphones, Plus, ChevronRight, Stethoscope, Clipboard, Brain, Dna, Loader2,
+  Smartphone, Monitor, AlertTriangle, LogOut, X, ShieldAlert
 } from 'lucide-react';
-import { signInWithPopup, signInWithRedirect, getRedirectResult } from 'firebase/auth';
-import { auth, googleProvider } from '../../utils/firebase';
+import { getRedirectResult } from 'firebase/auth';
+import { auth } from '../../utils/firebase';
+import { signInWithGoogleUnified, signOutGoogleUnified } from '../../utils/googleAuthClient';
 import axios from 'axios';
 
 const getIsNative = () => {
@@ -31,6 +33,16 @@ const LoginPage = () => {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [backendStatus, setBackendStatus] = useState('checking');
+
+  // Single Active Session Conflict State
+  const [sessionConflictModal, setSessionConflictModal] = useState({
+    isOpen: false,
+    activeDevice: null,
+    pendingAuthMethod: null, // 'password' or 'google'
+    pendingGoogleToken: null,
+    message: ''
+  });
+  const [terminatingSession, setTerminatingSession] = useState(false);
 
   // 1. Connection Heartbeat (Robust Check)
   useEffect(() => {
@@ -90,12 +102,23 @@ const LoginPage = () => {
     };
   }, []);
 
-  const processGoogleLogin = async (idToken, intendedRole) => {
-    setLoading(true);
+  const processGoogleLogin = async (tokenPayload, intendedRole, forceLogin = false) => {
+    const payloadObj =
+      typeof tokenPayload === 'string'
+        ? { idToken: tokenPayload, accessToken: null }
+        : (tokenPayload || {});
+
+    if (forceLogin) {
+      setTerminatingSession(true);
+    } else {
+      setLoading(true);
+    }
     try {
       const { data } = await api.post('/auth/google', {
-        idToken,
-        role: intendedRole
+        idToken: payloadObj.idToken,
+        accessToken: payloadObj.accessToken,
+        role: intendedRole,
+        forceLogin
       });
 
       if (data.success) {
@@ -107,31 +130,53 @@ const LoginPage = () => {
           _id: data._id
         });
 
-        toast.success(`Access Granted: Welcome, ${data.name}`);
+        toast.success(forceLogin ? `Session transferred: Welcome, ${data.name}` : `Access Granted: Welcome, ${data.name}`);
         localStorage.removeItem('pending_google_role');
+        setSessionConflictModal({ isOpen: false, activeDevice: null, pendingAuthMethod: null, pendingGoogleToken: null, message: '' });
 
         const target = data.role === 'doctor' ? '/doc-dashboard' : (data.role === 'admin' ? '/admin-dashboard' : '/patient/dashboard');
         navigate(target, { replace: true });
       }
     } catch (error) {
       console.error("Google Server Sync Error:", error);
+      const isSessionConflict = error.response?.status === 409 || error.response?.data?.sessionConflict || error.response?.data?.message?.includes('already logged in');
+
+      if (isSessionConflict) {
+        setSessionConflictModal({
+          isOpen: true,
+          activeDevice: error.response?.data?.activeDevice || null,
+          pendingAuthMethod: 'google',
+          pendingGoogleToken: payloadObj.idToken || payloadObj.accessToken,
+          message: error.response?.data?.message || "This account is already logged in on another device. Please log out from the existing session before logging in again."
+        });
+        return;
+      }
+
+      await signOutGoogleUnified();
       toast.error(error.response?.data?.message || "Backend synchronization failed.");
-          } finally {
+    } finally {
       setLoading(false);
+      setTerminatingSession(false);
     }
   };
 
-  const handleLogin = async (e) => {
-    e.preventDefault();
+  const handleLogin = async (e, forceLogin = false) => {
+    if (e && e.preventDefault) e.preventDefault();
     if (!loginId.trim() || !password.trim()) return toast.error('Enter credentials');
 
-    setLoading(true);
+    if (forceLogin) {
+      setTerminatingSession(true);
+    } else {
+      setLoading(true);
+    }
+
     try {
-      console.log(`[LOGIN] Attempting ${activeTab} login for: ${loginId}`);
+      console.log(`[LOGIN] Attempting ${activeTab} login for: ${loginId} (force: ${forceLogin})`);
       const { data } = await api.post('/auth/login', {
         loginId,
         password,
-        tab: activeTab // Send selected tab to backend for role verification
+        tab: activeTab, // Send selected tab to backend for role verification
+        forceLogin
       });
 
       console.log("[LOGIN] Success Response Data:", data);
@@ -147,37 +192,70 @@ const LoginPage = () => {
         console.log("[LOGIN] Setting User in Store:", userData);
         setUser(userData);
         localStorage.setItem('user', JSON.stringify(userData)); // Ensure immediate persistence
-        toast.success(`Welcome back, ${data.name}`);
+        toast.success(forceLogin ? `Session transferred: Welcome back, ${data.name}` : `Welcome back, ${data.name}`);
+        setSessionConflictModal({ isOpen: false, activeDevice: null, pendingAuthMethod: null, pendingGoogleToken: null, message: '' });
+
         const target = data.role === 'doctor' ? '/doc-dashboard' : (data.role === 'admin' ? '/admin-dashboard' : '/patient/dashboard');
         console.log(`[LOGIN] Navigating to: ${target}`);
         navigate(target, { replace: true });
       }
     } catch (error) {
       console.error("[LOGIN_NODE_ERR]", error.response?.status, error.response?.data);
+      const isSessionConflict = error.response?.status === 409 || error.response?.data?.sessionConflict || error.response?.data?.message?.includes('already logged in');
+
+      if (isSessionConflict) {
+        setSessionConflictModal({
+          isOpen: true,
+          activeDevice: error.response?.data?.activeDevice || null,
+          pendingAuthMethod: 'password',
+          pendingGoogleToken: null,
+          message: error.response?.data?.message || "This account is already logged in on another device. Please log out from the existing session before logging in again."
+        });
+        return;
+      }
+
       const msg = error.response?.data?.message || error.message || 'Access Denied: Identity/Key mismatch';
-      toast.error(`FAIL: ${msg}`, { duration: 6000 });
+      toast.error(msg, { duration: 6000 });
 
       if (!error.response) {
         toast.error("NETWORK ERROR: Phone cannot reach computer. Check Firewall port 5001.", { duration: 8000 });
       }
     } finally {
       setLoading(false);
+      setTerminatingSession(false);
+    }
+  };
+
+  const handleTerminateOtherAndLogin = async () => {
+    setTerminatingSession(true);
+    try {
+      const isGoogle = sessionConflictModal.pendingAuthMethod === 'google';
+      const payload = isGoogle
+        ? { isGoogle: true, idToken: sessionConflictModal.pendingGoogleToken, tab: activeTab }
+        : { loginId, password, tab: activeTab };
+
+      const { data } = await api.post('/auth/session-transfer/request', payload);
+      if (data.success) {
+        toast.success(data.message, { duration: 6000 });
+        setSessionConflictModal(prev => ({
+          ...prev,
+          step: 'email_sent',
+          maskedEmail: data.maskedEmail,
+          transferToken: data.transferToken,
+          verificationLink: data.verificationLink
+        }));
+      }
+    } catch (err) {
+      console.error("[SESSION_TRANSFER_REQUEST_ERR]", err);
+      toast.error(err.response?.data?.message || 'Failed to dispatch verification email.');
+    } finally {
+      setTerminatingSession(false);
     }
   };
 
   const handleGoogleLogin = async () => {
     if (backendStatus !== 'online') {
-       return toast.error("Backend node offline. Synchronize link first.");
-    }
-
-    const isNative = window.location.origin.startsWith('capacitor:') || (window.location.origin.includes('://localhost') && !window.location.port);
-    if (isNative) {
-      setLoading(false);
-      toast("Google restricts sign-in inside mobile WebViews for security. Please sign in using your Email & Password below.", {
-        icon: '🔒',
-        duration: 7000
-      });
-      return;
+      return toast.error("Backend node offline. Synchronize link first.");
     }
 
     const role = activeTab === 'patient' ? 'patient' : 'doctor';
@@ -185,22 +263,20 @@ const LoginPage = () => {
     localStorage.setItem('pending_google_role', role);
 
     try {
-      console.log("[AUTH] Initializing Google Sign-In Popup...");
-      const result = await signInWithPopup(auth, googleProvider);
-
-      if (result.user) {
-        const idToken = await result.user.getIdToken();
-        await processGoogleLogin(idToken, role);
-      }
+      console.log("[AUTH] Initializing Unified Google Sign-In...");
+      const creds = await signInWithGoogleUnified();
+      await processGoogleLogin(creds, role);
     } catch (error) {
       console.error("Google Auth Node Error:", error);
 
-      if (error.code === 'auth/popup-blocked' || error.code === 'auth/cancelled-popup-request') {
-        toast.error("Google popup blocked or cancelled. Please use Email & Password.");
-      } else if (error.code === 'auth/unauthorized-domain') {
-        toast.error(`Domain "${window.location.hostname}" is not authorized. Please access via http://localhost:5173 or add "${window.location.hostname}" to Firebase Console -> Authentication -> Settings -> Authorized Domains.`, { duration: 7000 });
+      if (error.code === 'auth/popup-blocked' || error.code === 'auth/cancelled-popup-request' || error.code === 'auth/popup-closed-by-user') {
+        toast.error("Google sign-in popup was blocked or cancelled.");
+      } else if (String(error?.message || '').includes('12501')) {
+        toast.error("Google Sign-In cancelled.");
+      } else if (String(error?.message || '').includes('10:')) {
+        toast.error("Android SHA-1 / OAuth Client mismatch (Code 10). Verify SHA-1 in Google Cloud Console.", { duration: 7000 });
       } else {
-        toast.error(error.message);
+        toast.error(error.message || "Google Authentication failed.");
       }
     } finally {
       setLoading(false);
@@ -308,7 +384,23 @@ const LoginPage = () => {
                    </div>
                  </div>
 
-                 <button type="submit" disabled={loading} className="w-full py-4 bg-blue-600 hover:bg-blue-500 text-white rounded-[20px] font-black text-xs sm:text-sm uppercase tracking-[0.2em] shadow-xl shadow-blue-500/25 transition-all active:scale-[0.98] flex items-center justify-center gap-3 disabled:opacity-50 mt-2">
+                  {sessionConflictModal.message && !sessionConflictModal.isOpen && (
+                    <div 
+                      onClick={() => setSessionConflictModal(prev => ({ ...prev, isOpen: true }))}
+                      className="p-3.5 bg-amber-500/10 border border-amber-500/30 rounded-2xl flex items-center gap-3 cursor-pointer hover:bg-amber-500/15 transition-all text-left group"
+                    >
+                      <div className="w-8 h-8 rounded-xl bg-amber-500/20 flex items-center justify-center text-amber-400 shrink-0">
+                        <ShieldAlert size={18} />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-[11px] font-bold text-amber-300">Active Session on Another Device</p>
+                        <p className="text-[10px] text-zinc-400 truncate">Click to log out the other device & sign in here</p>
+                      </div>
+                      <ChevronRight size={16} className="text-amber-400 group-hover:translate-x-0.5 transition-transform shrink-0" />
+                    </div>
+                  )}
+
+                  <button type="submit" disabled={loading} className="w-full py-4 bg-blue-600 hover:bg-blue-500 text-white rounded-[20px] font-black text-xs sm:text-sm uppercase tracking-[0.2em] shadow-xl shadow-blue-500/25 transition-all active:scale-[0.98] flex items-center justify-center gap-3 disabled:opacity-50 mt-2">
                    {loading ? 'Processing Node...' : <>Sign In <ArrowRight size={18} /></>}
                  </button>
 
@@ -345,6 +437,161 @@ const LoginPage = () => {
             ))}
          </div>
       </div>
+
+      {/* SESSION CONFLICT SECURITY MODAL */}
+      {sessionConflictModal.isOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/85 backdrop-blur-md animate-in fade-in duration-200 text-left">
+          <div className="relative w-full max-w-md bg-zinc-900 border border-amber-500/30 rounded-3xl p-6 sm:p-8 shadow-2xl shadow-amber-500/15 overflow-hidden">
+            {/* Top glowing amber accent bar */}
+            <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-500"></div>
+
+            {/* Close button */}
+            <button
+              type="button"
+              onClick={() => setSessionConflictModal(prev => ({ ...prev, isOpen: false }))}
+              className="absolute top-5 right-5 w-8 h-8 rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-zinc-400 hover:text-white transition-colors"
+            >
+              <X size={16} />
+            </button>
+
+            {sessionConflictModal.step === 'email_sent' ? (
+              <div className="space-y-5">
+                <div className="flex items-center gap-3.5 mb-2">
+                  <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0 shadow-inner">
+                    <CheckCircle2 size={26} className="animate-pulse" />
+                  </div>
+                  <div>
+                    <span className="inline-block px-2 py-0.5 text-[9px] font-black uppercase tracking-wider rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 mb-1">
+                      Email Dispatched
+                    </span>
+                    <h3 className="text-lg font-black text-white tracking-tight">Verification Link & OTP Sent</h3>
+                  </div>
+                </div>
+
+                <div className="p-4 bg-black/60 border border-white/10 rounded-2xl space-y-2">
+                  <p className="text-xs text-zinc-300 leading-relaxed">
+                    A secure verification link and 6-digit OTP code have been sent to:
+                  </p>
+                  <p className="text-sm font-black text-white tracking-wider font-mono">
+                    {sessionConflictModal.maskedEmail || 'your email'}
+                  </p>
+                  <p className="text-[11px] text-zinc-400 pt-1 leading-relaxed">
+                    Click the link in your email or open the verification page below to enter the OTP and authorize the device switch.
+                  </p>
+                </div>
+
+                <div className="p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl text-[11px] text-amber-300/90 leading-relaxed">
+                  🛡️ <strong>Safety Guarantee:</strong> Your existing device session will remain active until you successfully verify the 6-digit OTP.
+                </div>
+
+                <div className="space-y-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSessionConflictModal(prev => ({ ...prev, isOpen: false }));
+                      navigate(`/verify-session-transfer?token=${sessionConflictModal.transferToken}`);
+                    }}
+                    className="w-full py-3.5 px-4 bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-600 hover:from-blue-500 hover:to-indigo-500 text-white font-black text-xs sm:text-sm uppercase tracking-wider rounded-2xl flex items-center justify-center gap-2 shadow-xl shadow-blue-500/25 active:scale-[0.98] transition-all"
+                  >
+                    <span>Open Verification Page & Enter OTP</span>
+                    <ArrowRight size={16} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSessionConflictModal(prev => ({ ...prev, isOpen: false }))}
+                    className="w-full py-3 px-4 bg-white/5 hover:bg-white/10 text-zinc-400 hover:text-white font-bold text-xs rounded-2xl border border-white/5 transition-all text-center"
+                  >
+                    Close & Check Email
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                {/* Header with Glowing Shield Icon */}
+                <div className="flex items-center gap-3.5 mb-5">
+                  <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0 shadow-inner">
+                    <ShieldAlert size={26} className="animate-pulse" />
+                  </div>
+                  <div>
+                    <span className="inline-block px-2 py-0.5 text-[9px] font-black uppercase tracking-wider rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/30 mb-1">
+                      Single Active Session
+                    </span>
+                    <h3 className="text-lg font-black text-white tracking-tight">Active Session Detected</h3>
+                  </div>
+                </div>
+
+                {/* Explanatory security notice */}
+                <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed mb-4">
+                  This account is currently authenticated on another device. In compliance with clinical security standards, concurrent logins are restricted to ensure patient confidentiality.
+                </p>
+
+                {/* Active Device Card */}
+                {sessionConflictModal.activeDevice && (
+                  <div className="bg-black/60 border border-white/10 rounded-2xl p-4 mb-6 flex items-start gap-3.5">
+                    <div className="w-10 h-10 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400 shrink-0 mt-0.5">
+                      {sessionConflictModal.activeDevice.deviceType === 'Mobile' ? (
+                        <Smartphone size={20} />
+                      ) : (
+                        <Monitor size={20} />
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-bold text-white truncate">
+                          {sessionConflictModal.activeDevice.deviceName || 'Authorized Device'}
+                        </p>
+                        <span className="flex items-center gap-1.5 text-[10px] font-semibold text-emerald-400 shrink-0">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span> Active
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-zinc-400 mt-0.5 truncate">
+                        {sessionConflictModal.activeDevice.browser || 'Web Browser'} • {sessionConflictModal.activeDevice.os || 'Desktop OS'}
+                      </p>
+                      {sessionConflictModal.activeDevice.lastActive && (
+                        <p className="text-[10px] text-zinc-500 mt-1">
+                          Last active: {new Date(sessionConflictModal.activeDevice.lastActive).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Action Buttons */}
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    disabled={terminatingSession}
+                    onClick={handleTerminateOtherAndLogin}
+                    className="w-full py-3.5 px-4 bg-gradient-to-r from-amber-500 via-amber-400 to-amber-500 hover:from-amber-400 hover:to-amber-500 text-black font-black text-xs sm:text-sm rounded-2xl flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 active:scale-[0.98] transition-all disabled:opacity-60"
+                  >
+                    {terminatingSession ? (
+                      <>
+                        <Loader2 size={16} className="animate-spin text-black" />
+                        <span>Sending Verification Email...</span>
+                      </>
+                    ) : (
+                      <>
+                        <LogOut size={16} />
+                        <span>Log Out Other Device & Sign In Here</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={terminatingSession}
+                    onClick={() => setSessionConflictModal(prev => ({ ...prev, isOpen: false }))}
+                    className="w-full py-3 px-4 bg-white/5 hover:bg-white/10 text-zinc-400 hover:text-white font-bold text-xs rounded-2xl border border-white/5 transition-all text-center"
+                  >
+                    Keep Existing Session
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
     </div>
   );

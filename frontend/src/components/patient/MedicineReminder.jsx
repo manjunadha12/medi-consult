@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import Navbar from '../common/Navbar';
+import ClinicalDatePicker from '../common/ClinicalDatePicker';
+import MedicineAssistantModal from '../common/MedicineAssistantModal';
 import {
   Pill, Plus, X, CheckCircle, Circle, Trash2, Clock,
   AlertCircle, Loader2, Sparkles, Calendar
@@ -12,6 +14,7 @@ import { scheduleMedicineAlarm, requestNotificationPermission, cancelMedicineAla
 const MedicineReminder = () => {
   const { user, theme } = useStore();
   const [medicines, setMedicines] = useState([]);
+  const [assistantMedicine, setAssistantMedicine] = useState(null);
   const [loading, setLoading] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
   const [newMed, setNewMed] = useState({
@@ -26,14 +29,15 @@ const MedicineReminder = () => {
   const today = new Date().toISOString().split('T')[0];
 
   useEffect(() => {
-    if (user?.userId) {
+    if (user?.patientId || user?.userId || user?._id) {
       fetchMedicines();
     }
-  }, [user?.userId]);
+  }, [user?.patientId, user?.userId, user?._id]);
 
   const fetchMedicines = async () => {
     try {
-      const { data } = await api.get(`/medicines/${user.userId}`);
+      const pId = user?.patientId || user?.userId || user?._id;
+      const { data } = await api.get(`/medicines/${pId}`);
       setMedicines(data);
       if (Array.isArray(data) && data.length > 0) {
         await requestNotificationPermission();
@@ -51,7 +55,8 @@ const MedicineReminder = () => {
   const handleAddMedicine = async (e) => {
     e.preventDefault();
     try {
-      const { data } = await api.post('/medicines', { ...newMed, patientId: user.userId });
+      const pId = user?.patientId || user?.userId || user?._id;
+      const { data } = await api.post('/medicines', { ...newMed, patientId: pId });
       setMedicines([...medicines, data]);
       setShowAddModal(false);
 
@@ -146,9 +151,17 @@ const MedicineReminder = () => {
                           <Pill size={24} />
                         </div>
                         <div className="text-left">
-                          <h3 className={`font-black text-lg uppercase tracking-tight ${isTakenToday(med) ? 'text-emerald-500/50 line-through' : (theme === 'dark' ? 'text-slate-100' : 'text-slate-800')}`}>
-                            {med.name}
-                          </h3>
+                          <button
+                            type="button"
+                            onClick={() => setAssistantMedicine(med)}
+                            className={`text-left font-black text-lg uppercase tracking-tight hover:text-blue-500 transition-colors flex items-center gap-2 ${isTakenToday(med) ? 'text-emerald-500/50 line-through' : (theme === 'dark' ? 'text-slate-100' : 'text-slate-800')}`}
+                            title="Click to open Medicine Assistant details popup"
+                          >
+                            <span>{med.name}</span>
+                            <span className="px-2 py-0.5 rounded-lg bg-blue-600/15 text-blue-400 border border-blue-500/25 text-[8px] font-black uppercase tracking-wider no-underline">
+                              About Tablet
+                            </span>
+                          </button>
                           <div className="flex gap-4 text-[9px] font-black uppercase tracking-[0.2em] mt-2 flex-wrap">
                             <span className="flex items-center gap-1.5 text-slate-400"><Clock size={12} /> {med.time}</span>
                             <span className="text-slate-400">Node: {med.dosage}</span>
@@ -234,8 +247,12 @@ const MedicineReminder = () => {
                </div>
                <div className="space-y-2 text-left">
                   <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">End Diagnostic Cycle (Date)</label>
-                  <input type="date" className={`w-full p-5 rounded-3xl font-black text-sm outline-none transition-all ${theme === 'dark' ? 'bg-zinc-900 border border-white/5 text-white focus:border-blue-500/30' : 'bg-slate-50 border border-slate-100 text-slate-800 focus:border-blue-600/30 shadow-inner'}`}
-                    value={newMed.endDate} onChange={(e) => setNewMed({...newMed, endDate: e.target.value})} />
+                  <ClinicalDatePicker
+                    value={newMed.endDate}
+                    min={new Date().toISOString().split('T')[0]}
+                    onChange={(val) => setNewMed({...newMed, endDate: val})}
+                    className={`w-full p-5 rounded-3xl font-black text-sm outline-none transition-all ${theme === 'dark' ? 'bg-zinc-900 border border-white/5 text-white focus:border-blue-500/30' : 'bg-slate-50 border border-slate-100 text-slate-800 focus:border-blue-600/30 shadow-inner'}`}
+                  />
                </div>
                <div className="space-y-4">
                   <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest ml-1">Neural Preference</label>
@@ -258,6 +275,12 @@ const MedicineReminder = () => {
           </div>
         </div>
       )}
+
+      <MedicineAssistantModal
+        isOpen={Boolean(assistantMedicine)}
+        onClose={() => setAssistantMedicine(null)}
+        prescribedMed={assistantMedicine}
+      />
     </div>
   );
 };

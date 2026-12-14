@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import Navbar from '../common/Navbar';
+import ClinicalDatePicker from '../common/ClinicalDatePicker';
 import {
   Pill, Plus, X, Save, FileText, User as UserIcon,
   Download, Send, Layout, ChevronDown, Search as SearchIcon, Loader2, CheckCircle, Sparkles,
@@ -17,7 +18,7 @@ const DRUG_INTERACTIONS = [
 ];
 
 const WritePrescription = ({ patientId: propPatientId, onComplete, hideNavbar = false }) => {
-  const { theme } = useStore();
+  const { user, theme } = useStore();
   const [searchParams] = useSearchParams();
   const [patientId, setPatientId] = useState(propPatientId || searchParams.get('patientId') || '');
   const [patientName, setPatientName] = useState('');
@@ -844,11 +845,10 @@ const WritePrescription = ({ patientId: propPatientId, onComplete, hideNavbar = 
 
                     <div className="space-y-1">
                       <label className="text-[9px] font-black text-zinc-500 uppercase tracking-widest ml-1">Follow-Up Date</label>
-                      <input
-                        type="date"
-                        className="w-full p-4 bg-white/5 border border-white/5 rounded-2xl outline-none font-bold text-xs text-zinc-300 focus:border-blue-500/30 transition-all cursor-pointer"
+                      <ClinicalDatePicker
                         value={followUpDate}
-                        onChange={(e) => setFollowUpDate(e.target.value)}
+                        onChange={(val) => setFollowUpDate(val)}
+                        className="w-full p-4 bg-white/5 border border-white/5 rounded-2xl outline-none font-bold text-xs text-zinc-300 focus:border-blue-500/30 transition-all cursor-pointer"
                       />
                     </div>
                   </div>

@@ -4,4 +4,5 @@
     <string name="title_activity_main">Medi Consult</string>
     <string name="package_name">com.mediconsult.app</string>
     <string name="custom_url_scheme">com.mediconsult.app</string>
+    <string name="server_client_id">278306945289-r9lhjks5u61i6706vf4lgv7vq7mvl923.apps.googleusercontent.com</string>
 </resources>

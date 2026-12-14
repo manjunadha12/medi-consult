@@ -441,9 +441,15 @@ export const getHealthLogs = async (
       range = "week"
     } = req.query;
 
+    const searchIds = [
+      patientId,
+      req.user?.patientId,
+      req.user?.userId,
+      req.user?._id?.toString()
+    ].filter(Boolean);
 
     let query = {
-      patientId
+      patientId: { $in: searchIds }
     };
 
     const dateQuery = buildDateRangeQuery(range);

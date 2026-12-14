@@ -1,9 +1,12 @@
+import Notification from '../models/Notification.js';
+import mongoose from 'mongoose';
 import User from '../models/User.js';
 import PatientProfile from '../models/PatientProfile.js';
 import Prescription from '../models/Prescription.js';
 import DoctorReview from '../models/DoctorReview.js';
 import Appointment from '../models/Appointment.js';
 import Complaint from '../models/Complaint.js';
+import { resolveUserSafely, createAndEmitNotification } from '../utils/notificationHelper.js';
 
 export const getPatientProfile = async (req, res) => {
   try {
@@ -14,32 +17,44 @@ export const getPatientProfile = async (req, res) => {
        return res.status(400).json({ message: 'Invalid identity node parameter' });
     }
 
-    // [SEC] IDOR check: only owner, doctors, or admins may read this profile
-    if (
-      req.user.patientId !== userId &&
-      req.user.role !== 'admin' &&
-      req.user.role !== 'doctor'
-    ) {
+    const isOwner = req.user.patientId === userId || req.user._id?.toString() === userId;
+    if (!isOwner && req.user.role !== 'admin' && req.user.role !== 'doctor') {
       return res.status(403).json({ message: 'Access denied: insufficient privileges' });
     }
 
-    const user = await User.findOne({ patientId: userId });
+    const user = await User.findOne({
+      $or: [
+        { patientId: userId },
+        ...(mongoose.Types.ObjectId.isValid(userId) ? [{ _id: userId }] : [])
+      ]
+    });
 
     if (!user) {
       console.log(`[PROFILE] Error: User node not found for ${userId}`);
       return res.status(404).json({ message: 'User not found' });
     }
 
-    const profile = await PatientProfile.findOne({ userId: user._id });
+    const profile = await PatientProfile.findOne({ userId: user._id }).lean();
     console.log(`[PROFILE] Success: Profile synchronized for ${user.name}`);
 
     res.json({
-      name: user.name,
-      email: user.email,
-      phone: user.phone,
+      ...(profile || {}),
+      name: user.name || '',
+      email: user.email || '',
+      phone: user.phone || '',
       patientId: user.patientId,
-      profilePicture: user.profilePicture,
-      ...profile?._doc
+      profilePicture: user.profilePicture || '',
+      dob: profile?.dob || user.dob || '',
+      age: profile?.age ?? '',
+      gender: profile?.gender || '',
+      bloodGroup: profile?.bloodGroup || user.bloodGroup || '',
+      address: profile?.address || user.address || '',
+      guardianName: profile?.guardianName || user.guardianName || profile?.emergencyContact?.name || '',
+      guardianPhone: profile?.guardianPhone || user.guardianPhone || profile?.emergencyContact?.phone || '',
+      profession: profile?.profession || user.profession || '',
+      aadhaarNumber: profile?.aadhaarNumber || user.aadhaarNumber || '',
+      allergies: profile?.allergies || [],
+      medicalHistory: profile?.medicalHistory || []
     });
   } catch (error) {
     console.error(`[PROFILE] Server Error: ${error.message}`);
@@ -50,29 +65,107 @@ export const getPatientProfile = async (req, res) => {
 export const updatePatientProfile = async (req, res) => {
   try {
     const { userId } = req.params;
-    const { name, phone, age, gender, bloodGroup, address, allergies, medicalHistory, profilePicture } = req.body;
+    const {
+      name, phone, dob, age, gender, bloodGroup, address,
+      guardianName, guardianPhone, profession, aadhaarNumber,
+      allergies, medicalHistory, profilePicture
+    } = req.body;
 
-    // [SEC] IDOR check: only owner or admin may update this profile
-    if (req.user.patientId !== userId && req.user.role !== 'admin') {
+    const isOwner = req.user.patientId === userId || req.user._id?.toString() === userId;
+    if (!isOwner && req.user.role !== 'admin') {
       return res.status(403).json({ message: 'Access denied: you can only update your own profile' });
     }
 
-    const updateFields = { name, phone };
-    if (profilePicture) updateFields.profilePicture = profilePicture;
+    // Auto-calculate age from DOB if provided
+    let computedAge = age !== '' && age !== undefined && age !== null ? Number(age) : undefined;
+    if (dob) {
+      const dobDate = new Date(dob);
+      if (!isNaN(dobDate.getTime())) {
+        const today = new Date();
+        let years = today.getFullYear() - dobDate.getFullYear();
+        const m = today.getMonth() - dobDate.getMonth();
+        if (m < 0 || (m === 0 && today.getDate() < dobDate.getDate())) {
+          years--;
+        }
+        if (years >= 0) computedAge = years;
+      }
+    }
 
-    const user = await User.findOneAndUpdate(
-      { patientId: userId },
-      updateFields,
-      { new: true }
-    );
+    const userUpdateFields = {};
+    if (name !== undefined) userUpdateFields.name = name;
+    if (phone !== undefined) userUpdateFields.phone = phone;
+    if (dob !== undefined) userUpdateFields.dob = dob;
+    if (bloodGroup !== undefined) userUpdateFields.bloodGroup = bloodGroup;
+    if (address !== undefined) userUpdateFields.address = address;
+    if (guardianName !== undefined) userUpdateFields.guardianName = guardianName;
+    if (guardianPhone !== undefined) userUpdateFields.guardianPhone = guardianPhone;
+    if (profession !== undefined) userUpdateFields.profession = profession;
+    if (aadhaarNumber !== undefined) userUpdateFields.aadhaarNumber = aadhaarNumber;
+    if (profilePicture) userUpdateFields.profilePicture = profilePicture;
 
-    await PatientProfile.findOneAndUpdate(
+    const userQuery = {
+      $or: [
+        { patientId: userId },
+        ...(mongoose.Types.ObjectId.isValid(userId) ? [{ _id: userId }] : [])
+      ]
+    };
+
+    const user = await User.findOneAndUpdate(userQuery, userUpdateFields, { new: true });
+    if (!user) {
+      return res.status(404).json({ message: 'User node not found' });
+    }
+
+    const profileUpdateFields = {
+      patientId: user.patientId,
+      ...(dob !== undefined ? { dob } : {}),
+      ...(computedAge !== undefined && !isNaN(computedAge) ? { age: computedAge } : {}),
+      ...(gender !== undefined ? { gender } : {}),
+      ...(bloodGroup !== undefined ? { bloodGroup } : {}),
+      ...(address !== undefined ? { address } : {}),
+      ...(guardianName !== undefined ? { guardianName } : {}),
+      ...(guardianPhone !== undefined ? { guardianPhone } : {}),
+      ...(profession !== undefined ? { profession } : {}),
+      ...(aadhaarNumber !== undefined ? { aadhaarNumber } : {}),
+      ...(allergies !== undefined ? { allergies } : {}),
+      ...(medicalHistory !== undefined ? { medicalHistory } : {}),
+      ...(guardianName !== undefined || guardianPhone !== undefined ? {
+        emergencyContact: {
+          name: guardianName || user.guardianName || '',
+          phone: guardianPhone || user.guardianPhone || '',
+          relation: 'Guardian'
+        }
+      } : {})
+    };
+
+    const updatedProfile = await PatientProfile.findOneAndUpdate(
       { userId: user._id },
-      { age, gender, bloodGroup, address, allergies, medicalHistory },
+      profileUpdateFields,
       { upsert: true, new: true }
-    );
+    ).lean();
 
-    res.json({ success: true, message: 'Profile updated successfully' });
+    res.json({
+      success: true,
+      message: 'Profile updated successfully',
+      profile: {
+        ...(updatedProfile || {}),
+        name: user.name || '',
+        email: user.email || '',
+        phone: user.phone || '',
+        patientId: user.patientId,
+        profilePicture: user.profilePicture || '',
+        dob: updatedProfile?.dob || user.dob || '',
+        age: updatedProfile?.age ?? '',
+        gender: updatedProfile?.gender || '',
+        bloodGroup: updatedProfile?.bloodGroup || user.bloodGroup || '',
+        address: updatedProfile?.address || user.address || '',
+        guardianName: updatedProfile?.guardianName || user.guardianName || '',
+        guardianPhone: updatedProfile?.guardianPhone || user.guardianPhone || '',
+        profession: updatedProfile?.profession || user.profession || '',
+        aadhaarNumber: updatedProfile?.aadhaarNumber || user.aadhaarNumber || '',
+        allergies: updatedProfile?.allergies || [],
+        medicalHistory: updatedProfile?.medicalHistory || []
+      }
+    });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -80,11 +173,16 @@ export const updatePatientProfile = async (req, res) => {
 
 export const getPatientPrescriptions = async (req, res) => {
   try {
-    const patientId = req.user.patientId;
-    if (!patientId) {
+    const searchIds = [
+      req.user.patientId,
+      req.user.userId,
+      req.user._id?.toString()
+    ].filter(Boolean);
+
+    if (searchIds.length === 0) {
       return res.status(400).json({ message: 'User is not registered as a patient.' });
     }
-    const prescriptions = await Prescription.find({ patientId }).sort({ createdAt: -1 });
+    const prescriptions = await Prescription.find({ patientId: { $in: searchIds } }).sort({ createdAt: -1 });
     res.json(prescriptions);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -111,7 +209,7 @@ export const deletePrescription = async (req, res) => {
 export const addDoctorReview = async (req, res) => {
   try {
     const { doctorId, appointmentId, rating, comment } = req.body;
-    const patientId = req.user.patientId;
+    const patientId = req.user.patientId || req.user._id?.toString();
 
     if (!patientId) {
       return res.status(400).json({ message: 'Patient identity not synchronized.' });
@@ -119,22 +217,61 @@ export const addDoctorReview = async (req, res) => {
 
     const reviewId = `REV-${Date.now()}`;
 
-    // Fetch names for denormalization
-    const doctor = await User.findOne({ doctorId });
+    // Resolve doctor cleanly whether doctorId is DOCxxxx or Mongo _id
+    const doctor = await resolveUserSafely(doctorId);
+    const resolvedDoctorId = doctor?.doctorId || String(doctorId);
 
     const review = await DoctorReview.create({
       reviewId,
       patientId,
       patientName: req.user.name,
-      doctorId,
+      doctorId: resolvedDoctorId,
       doctorName: doctor?.name || 'Specialist Node',
       appointmentId,
-      rating,
+      rating: Number(rating) || 5,
       reviewComment: comment,
-      status: 'Published' // Auto-publish for dev
+      status: 'Published' // Auto-publish
     });
 
+    if (doctor || resolvedDoctorId) {
+      await createAndEmitNotification({
+        req,
+        targetUser: doctor,
+        targetId: resolvedDoctorId,
+        title: 'New Patient Review',
+        message: `${req.user.name || 'A patient'} rated you ${review.rating}/5: "${String(comment || '').slice(0, 80)}"`,
+        type: 'system'
+      });
+    }
+
     res.status(201).json({ success: true, message: 'Review successfully submitted to clinical registry.', review });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const getPatientReviews = async (req, res) => {
+  try {
+    const ids = [req.user.patientId, req.user.humanId, req.user._id?.toString()].filter(Boolean).map(String);
+    const reviews = await DoctorReview.find({ patientId: { $in: ids } }).sort({ createdAt: -1 });
+    res.json({ success: true, reviews });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const deletePatientReview = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const ids = [req.user.patientId, req.user.humanId, req.user._id?.toString()].filter(Boolean).map(String);
+    const query = mongoose.Types.ObjectId.isValid(id)
+      ? { _id: id, patientId: { $in: ids } }
+      : { reviewId: id, patientId: { $in: ids } };
+    const deleted = await DoctorReview.findOneAndDelete(query);
+    if (!deleted) {
+      return res.status(404).json({ message: 'Review record not found' });
+    }
+    res.json({ success: true, message: 'Review removed from registry' });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -192,6 +329,81 @@ export const getPatientComplaints = async (req, res) => {
     res.json({ success: true, complaints });
   } catch (error) {
     console.error('[GET_PATIENT_COMPLAINTS_ERR]:', error);
+    res.status(500).json({ message: error.message });
+  }
+};
+
+const getUserNotificationIds = (user) => {
+  if (!user) return [];
+  return [...new Set([
+    user.patientId,
+    user.doctorId,
+    user.adminId,
+    user.humanId,
+    user.userId,
+    user._id?.toString()
+  ].filter(Boolean).map(String))];
+};
+
+// [NOTIFICATION SYSTEM APIS FOR ALL ROLES]
+export const getPatientNotifications = async (req, res) => {
+  try {
+    const ids = getUserNotificationIds(req.user);
+    const notifications = await Notification.find({ userId: { $in: ids } }).sort({ createdAt: -1 }).limit(100);
+    res.json(notifications);
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const markNotificationRead = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const ids = getUserNotificationIds(req.user);
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ message: 'Invalid notification ID' });
+    }
+    const notif = await Notification.findOneAndUpdate(
+      { _id: id, userId: { $in: ids } },
+      { isRead: true },
+      { new: true }
+    );
+    res.json({ success: true, notification: notif });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const markAllNotificationsRead = async (req, res) => {
+  try {
+    const ids = getUserNotificationIds(req.user);
+    await Notification.updateMany({ userId: { $in: ids } }, { isRead: true });
+    res.json({ success: true, message: 'All notifications marked as read' });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const deleteNotification = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const ids = getUserNotificationIds(req.user);
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ message: 'Invalid notification ID' });
+    }
+    await Notification.findOneAndDelete({ _id: id, userId: { $in: ids } });
+    res.json({ success: true, message: 'Notification deleted' });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const clearAllNotifications = async (req, res) => {
+  try {
+    const ids = getUserNotificationIds(req.user);
+    await Notification.deleteMany({ userId: { $in: ids } });
+    res.json({ success: true, message: 'All notifications cleared' });
+  } catch (error) {
     res.status(500).json({ message: error.message });
   }
 };

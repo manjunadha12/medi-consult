@@ -23,7 +23,7 @@ export const protect = async (req, res, next) => {
       // Session Verification
       if (decoded.sessionId) {
         const sessionExists = (req.user.activeSessions || []).some(s => s.sessionId === decoded.sessionId);
-        if (req.user.activeSessions && req.user.activeSessions.length > 0 && !sessionExists) {
+        if (!sessionExists) {
           console.warn(`[AUTH_NODE] Session revoked or expired for User: ${req.user.email} (Session: ${decoded.sessionId})`);
           return res.status(401).json({ 
             message: 'Session has been logged out from this device.',

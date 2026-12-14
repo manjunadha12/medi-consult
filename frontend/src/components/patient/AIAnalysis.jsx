@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import api from '../../utils/api';
+import api, { BACKEND_URL } from '../../utils/api';
+import { isMobileApp, openDocumentUrl, resolveAssetUrl } from '../../utils/mobileActions';
 import Navbar from '../common/Navbar';
 import useStore from '../../store/useStore';
-import RadiographViewer from './RadiographViewer';
 import ClinicalMLDiagnostics from './ClinicalMLDiagnostics';
 import {
   Search, AlertTriangle, CheckCircle, Info,
@@ -456,7 +456,7 @@ const AIAnalysis = () => {
                     }`}>
                       {result._executedEngine === 'ai' ? (
                         <>
-                          <Sparkles size={16} /> Neural AI Clinical Synthesis (Google Gemini)
+                          <Sparkles size={16} /> Local Neural Clinical Synthesis
                         </>
                       ) : (
                         <>
@@ -527,7 +527,7 @@ const AIAnalysis = () => {
                           Authoritative Medical Textbook References
                         </h3>
                         <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest mt-0.5">
-                          Evidence grounded in 23 Institutional Medical Textbooks (backend/books)
+                          Live PDF Extraction across {result.totalBooksIndexed || 33} Medical Textbook PDFs (backend/books)
                         </p>
                       </div>
                     </div>
@@ -537,71 +537,139 @@ const AIAnalysis = () => {
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {(result.textbookCitations || result.citations).map((citation, cIdx) => (
+                    {(result.textbookCitations || result.citations).map((citation, cIdx) => {
+                      const rawBookHref = citation.pdfUrl || (citation.fileName ? `/books/${encodeURIComponent(citation.fileName)}${citation.pageNumber ? `#page=${citation.pageNumber}` : ''}` : null);
+                      const bookHref = rawBookHref ? resolveAssetUrl(rawBookHref) : null;
+                      return (
                       <div
                         key={cIdx}
-                        className="p-5 rounded-3xl bg-white/5 border border-white/5 space-y-3 hover:border-blue-500/30 transition-all text-left"
+                        className="p-5 rounded-3xl bg-white/5 border border-white/5 space-y-3 hover:border-blue-500/30 transition-all text-left flex flex-col justify-between"
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <p className="text-xs font-black uppercase tracking-tight text-blue-400">
-                              📖 {citation.bookTitle}
-                            </p>
-                            <p className="text-[9px] font-bold text-zinc-500 uppercase tracking-widest mt-0.5">
-                              {citation.chapter || 'Clinical Knowledge Chapter'}
-                            </p>
+                        <div className="space-y-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <p className="text-xs font-black uppercase tracking-tight text-blue-400">
+                                📖 {citation.bookTitle}
+                              </p>
+                              <p className="text-[9px] font-bold text-zinc-500 uppercase tracking-widest mt-0.5">
+                                {citation.chapter || 'Clinical Knowledge Chapter'}
+                              </p>
+                            </div>
+                            <div className="flex flex-col items-end gap-1 shrink-0">
+                              {citation.confidenceScore && (
+                                <span className="px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[8px] font-black uppercase">
+                                  {citation.confidenceScore}% Match
+                                </span>
+                              )}
+                              {citation.sourceType && (
+                                <span className="text-[8px] font-bold text-cyan-400 uppercase tracking-wider">
+                                  {citation.sourceType}
+                                </span>
+                              )}
+                            </div>
                           </div>
-                          {citation.confidenceScore && (
-                            <span className="px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[8px] font-black uppercase shrink-0">
-                              {citation.confidenceScore}% Match
-                            </span>
+
+                          {citation.excerpt && (
+                            <p className="text-[11px] font-medium text-zinc-300 italic border-l-2 border-blue-500/40 pl-3 py-0.5 leading-relaxed">
+                              "{citation.excerpt}"
+                            </p>
+                          )}
+
+                          {citation.clinicalGuidance && (
+                            <div className="p-3 rounded-2xl bg-blue-500/5 border border-blue-500/10 flex items-start gap-2 text-zinc-300 text-[10px] font-bold uppercase tracking-wider">
+                              <Sparkles size={14} className="text-blue-400 shrink-0 mt-0.5" />
+                              <span>{citation.clinicalGuidance}</span>
+                            </div>
                           )}
                         </div>
 
-                        {citation.excerpt && (
-                          <p className="text-[11px] font-medium text-zinc-300 italic border-l-2 border-blue-500/40 pl-3 py-0.5 leading-relaxed">
-                            "{citation.excerpt}"
-                          </p>
-                        )}
-
-                        {citation.clinicalGuidance && (
-                          <div className="p-3 rounded-2xl bg-blue-500/5 border border-blue-500/10 flex items-start gap-2 text-zinc-300 text-[10px] font-bold uppercase tracking-wider">
-                            <Sparkles size={14} className="text-blue-400 shrink-0 mt-0.5" />
-                            <span>{citation.clinicalGuidance}</span>
+                        {bookHref && (
+                          <div className="pt-2 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => openDocumentUrl(bookHref)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600/15 hover:bg-blue-600 text-blue-400 hover:text-white border border-blue-500/25 text-[9px] font-black uppercase tracking-wider transition-all"
+                            >
+                              <BookOpen size={12} /> Open Textbook PDF{citation.pageNumber ? ` (Pg ${citation.pageNumber})` : ''}
+                            </button>
                           </div>
                         )}
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
 
-              {/* 1.8 FEATURED INTERACTIVE RADIOGRAPH & IMAGE VISION VIEWER */}
+              {/* 1.8 CLEAN UPLOADED DOCUMENT PREVIEW (IMAGE OR PDF ONLY) */}
               {(() => {
-                const targetImageSrc = selectedReport?.fileUrl || result?.fileUrl;
-                const isImageFile = Boolean(targetImageSrc) && !targetImageSrc.toLowerCase().endsWith('.pdf');
+                const rawSrc = selectedReport?.fileUrl || result?.fileUrl || result?.report?.fileUrl;
+                if (!rawSrc) return null;
 
-                if (isImageFile && targetImageSrc) {
-                  const radDiag = result.diagnosticFindings?.find(d => d.type === 'radiograph_film') || {
-                    type: 'radiograph_film',
-                    procedure: result.documentBadges?.[0]?.name || "Diagnostic Radiograph / Medical Image",
-                    fractureDetected: result.structuredResults?.some(r => r.resultStatus === 'ABNORMAL' || r.valueString?.toLowerCase().includes('displaced') || r.valueString?.toLowerCase().includes('fracture')) || result.diagnosticFindings?.some(d => d.fractureDetected === true),
-                    fractureLocation: result.structuredResults?.find(r => r.testName?.toLowerCase().includes('location'))?.valueString || "Anatomical Region",
-                    anatomicalRegion: "Diagnostic Medical Image"
-                  };
+                const isPdfFile = rawSrc.toLowerCase().includes('.pdf');
+                const normalizedPath = resolveAssetUrl(rawSrc);
+                const mobileViewer = isMobileApp();
 
-                  return (
-                    <div className="space-y-3 my-6">
-                      <RadiographViewer
-                        imageSrc={targetImageSrc}
-                        fractureInfo={radDiag}
-                        anatomicalRegion={radDiag.anatomicalRegion || "Diagnostic Image"}
-                        engineMode={result?._executedEngine || store.reportEngineMode || 'local'}
-                      />
+                return (
+                  <div className={`p-5 sm:p-6 rounded-[32px] border shadow-xl my-6 space-y-4 text-left ${
+                    theme === 'dark' ? 'bg-[#0A0A0C] border-white/10' : 'bg-white border-slate-200'
+                  }`}>
+                    <div className="flex items-center justify-between gap-3">
+                      <h4 className="text-xs font-black uppercase tracking-[0.2em] text-zinc-400 flex items-center gap-2">
+                        <FileText size={16} className="text-blue-500" />
+                        {isPdfFile ? 'Uploaded Medical Report (PDF)' : 'Uploaded Medical Image'}
+                      </h4>
+                      <button
+                        type="button"
+                        onClick={() => openDocumentUrl(normalizedPath)}
+                        className="px-3.5 py-1.5 rounded-xl bg-blue-600/10 hover:bg-blue-600/20 border border-blue-500/25 text-blue-400 text-[10px] font-black uppercase tracking-wider transition-all"
+                      >
+                        {isPdfFile ? 'Open PDF' : 'Open Image'}
+                      </button>
                     </div>
-                  );
-                }
-                return null;
+
+                    {isPdfFile ? (
+                      mobileViewer ? (
+                        <div className="rounded-2xl border border-white/10 bg-zinc-950/90 p-6 sm:p-8 flex flex-col items-center justify-center text-center gap-4">
+                          <div className="w-14 h-14 rounded-2xl bg-blue-600/15 border border-blue-500/25 flex items-center justify-center text-blue-400">
+                            <FileText size={28} />
+                          </div>
+                          <div>
+                            <p className="text-sm font-black uppercase tracking-tight text-white">
+                              {selectedReport?.fileName || 'Medical Report PDF'}
+                            </p>
+                            <p className="text-[10px] font-bold text-zinc-400 mt-1">
+                              Tap below to view or download this PDF in your mobile PDF viewer / browser.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => openDocumentUrl(normalizedPath)}
+                            className="px-6 py-3 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black uppercase tracking-widest shadow-lg shadow-blue-500/25 transition-all active:scale-95"
+                          >
+                            Open / View PDF
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="rounded-2xl overflow-hidden border border-white/10 bg-zinc-950">
+                          <iframe
+                            src={normalizedPath}
+                            title={selectedReport?.fileName || 'Uploaded Medical PDF'}
+                            className="w-full h-[540px] bg-white"
+                          />
+                        </div>
+                      )
+                    ) : (
+                      <div className="rounded-2xl overflow-hidden border border-white/10 bg-black/90 flex items-center justify-center p-3 sm:p-4">
+                        <img
+                          src={normalizedPath}
+                          alt={selectedReport?.fileName || 'Uploaded Medical Image'}
+                          className="max-h-[560px] w-auto max-w-full object-contain rounded-xl"
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
               })()}
 
               {/* 2. CATEGORIZED ORGAN CARDS */}
@@ -1196,8 +1264,8 @@ const AIAnalysis = () => {
 
                   <div className="p-4 rounded-2xl bg-black/50 border border-white/10 space-y-2">
                     <span className="text-[9px] font-black text-blue-400 uppercase tracking-wider">Original Extracted Line</span>
-                    <p className="font-mono text-xs text-emerald-400 p-3 bg-black rounded-xl border border-white/5">
-                      "{activeEvidence.source?.originalText}"
+                    <p className="font-mono text-xs text-emerald-400 p-3 bg-black rounded-xl border border-white/5 break-words">
+                      "{activeEvidence.source?.lineText || activeEvidence.source?.originalText || 'Source line not recorded'}"
                     </p>
                   </div>
 
@@ -1245,7 +1313,7 @@ const AIAnalysis = () => {
                   )}
 
                   <div className="p-3 bg-black/40 rounded-xl border border-white/5 text-xs text-zinc-400">
-                    Original Line: <span className="font-mono text-zinc-200">"{verifyingItem.source?.originalText}"</span>
+                    Original Line: <span className="font-mono text-zinc-200">"{verifyingItem.source?.lineText || verifyingItem.source?.originalText || 'Source line not recorded'}"</span>
                   </div>
 
                   <div>

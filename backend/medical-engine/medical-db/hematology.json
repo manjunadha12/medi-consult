@@ -6,6 +6,7 @@
     {
       "id": "cbc",
       "code": "HEM_CBC",
+      "type": "panel",
       "canonicalName": "Complete Blood Count (CBC)",
       "aliases": ["complete blood count", "cbc", "complete hemogram", "hemogram", "full blood count", "fbc", "cp"],
       "category": "Hematology & Hemogram",

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import Navbar from '../common/Navbar';
+import ClinicalDatePicker from '../common/ClinicalDatePicker';
 import useStore from '../../store/useStore';
 import api from '../../utils/api';
 import {
@@ -17,6 +18,22 @@ const BookOP = () => {
   const navigate = useNavigate();
   const [loading, setLoading] = useState(false);
   const [selectedDoctor, setSelectedDoctor] = useState(location.state?.doctor || null);
+  const [availableDoctors, setAvailableDoctors] = useState([]);
+  const [fetchingDocs, setFetchingDocs] = useState(false);
+
+  useEffect(() => {
+    if (!selectedDoctor) {
+      setFetchingDocs(true);
+      api.post('/ai/doctor-suggestion', { search: '' })
+        .then(({ data }) => {
+          const docs = Array.isArray(data) ? data : (data?.doctors || []);
+          setAvailableDoctors(docs);
+          if (docs.length > 0) setSelectedDoctor(docs[0]);
+        })
+        .catch(err => console.error("Doctor fetch error", err))
+        .finally(() => setFetchingDocs(false));
+    }
+  }, [selectedDoctor]);
   const [screenshot, setScreenshot] = useState(null);
   const [screenshotPreview, setScreenshotPreview] = useState(null);
 
@@ -138,15 +155,25 @@ const BookOP = () => {
     return (
       <div className={`flex min-h-screen items-center justify-center ${theme === 'dark' ? 'bg-[#050505] text-white' : 'bg-[#F8FAFC] text-slate-800'}`}>
         <div className="text-center space-y-6 max-w-md p-8 border border-white/5 rounded-3xl backdrop-blur-xl bg-white/5 shadow-2xl">
-          <UserIcon size={64} className="mx-auto opacity-20 text-blue-500" />
-          <h2 className="text-xl font-black uppercase tracking-tight">No Specialist Node Selected</h2>
-          <p className="text-xs text-zinc-400">Please select a specialist from our registry to reserve your consultation window.</p>
-          <button
-            onClick={() => navigate('/patient/doctor-search')}
-            className="bg-blue-600 hover:bg-blue-700 text-white px-8 py-3.5 rounded-2xl font-black text-[10px] uppercase tracking-widest shadow-xl transition-all"
-          >
-            Back to Specialist Discovery
-          </button>
+          {fetchingDocs ? (
+            <>
+              <Loader2 size={48} className="mx-auto text-blue-500 animate-spin" />
+              <h2 className="text-lg font-black uppercase tracking-tight">Loading Clinical Registry...</h2>
+              <p className="text-xs text-zinc-400">Synchronizing available specialist nodes...</p>
+            </>
+          ) : (
+            <>
+              <UserIcon size={64} className="mx-auto opacity-20 text-blue-500" />
+              <h2 className="text-xl font-black uppercase tracking-tight">Select Specialist Node</h2>
+              <p className="text-xs text-zinc-400">Please choose a doctor from our directory to book an online consultation.</p>
+              <button
+                onClick={() => navigate('/patient/doctor-search')}
+                className="bg-blue-600 hover:bg-blue-700 text-white px-8 py-3.5 rounded-2xl font-black text-[10px] uppercase tracking-widest shadow-xl transition-all"
+              >
+                Browse Specialist Discovery
+              </button>
+            </>
+          )}
         </div>
       </div>
     );
@@ -356,17 +383,16 @@ const BookOP = () => {
 
                       {/* Custom Date Input (Starting from Tomorrow) */}
                       <div className="relative">
-                        <input
-                          type="date"
+                        <ClinicalDatePicker
                           required
                           min={tomorrowStr}
+                          value={appointment.date}
+                          onChange={(val) => setAppointment({ ...appointment, date: val })}
                           className={`w-full p-4 sm:p-5 rounded-2xl font-black text-sm outline-none transition-all ${
                             theme === 'dark'
                               ? 'bg-zinc-900 border border-white/10 text-white focus:border-blue-500'
                               : 'bg-slate-50 border border-slate-200 text-slate-800 focus:border-blue-500'
                           }`}
-                          value={appointment.date}
-                          onChange={(e) => setAppointment({ ...appointment, date: e.target.value })}
                         />
                         <p className="text-[8px] font-bold text-zinc-500 uppercase tracking-widest mt-1.5 ml-2">
                           * Minimum booking date starts from tomorrow ({new Date(tomorrowStr).toLocaleDateString()})
@@ -492,7 +518,7 @@ const BookOP = () => {
                         <div className="flex flex-col md:flex-row items-center gap-6">
                           <div className="p-3 bg-white rounded-2xl shrink-0 shadow-2xl">
                             <img
-                              src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=upi://pay?pa=6301820400@ibl%26pn=CHANDRA%20KALAVATHI%20DERANGULA%26am=${selectedDoctor.fee || selectedDoctor.consultationFee || 500}%26cu=INR`}
+                              src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=upi://pay?pa=${encodeURIComponent(selectedDoctor.upiId || 'hospital.opd@mediconsult')}%26pn=${encodeURIComponent(selectedDoctor.hospitalName || selectedDoctor.hospital || 'Medi Consult Hospital')}%26am=${selectedDoctor.fee || selectedDoctor.consultationFee || 500}%26cu=INR`}
                               alt="Institutional QR"
                               className="w-36 h-36"
                             />
@@ -501,8 +527,8 @@ const BookOP = () => {
                             <p className="text-[9px] font-black text-blue-400 uppercase tracking-widest">Manual Node Synchronization</p>
                             <h4 className="text-lg font-black text-white uppercase tracking-tight">Institutional UPI Node</h4>
                             <div className="p-3 bg-white/5 border border-white/5 rounded-xl space-y-1">
-                              <p className="text-[8px] font-black text-zinc-400 uppercase">VPA: <span className="text-white font-mono text-xs">6301820400@ibl</span></p>
-                              <p className="text-[8px] font-black text-zinc-400 uppercase">Payee: <span className="text-zinc-200">CHANDRA KALAVATHI DERANGULA</span></p>
+                              <p className="text-[8px] font-black text-zinc-400 uppercase">VPA: <span className="text-white font-mono text-xs">{selectedDoctor.upiId || 'hospital.opd@mediconsult'}</span></p>
+                              <p className="text-[8px] font-black text-zinc-400 uppercase">Payee: <span className="text-zinc-200">{selectedDoctor.hospitalName || selectedDoctor.hospital || 'Medi Consult Hospital'}</span></p>
                             </div>
                             <p className="text-[8px] font-bold text-zinc-400 uppercase leading-relaxed">
                               1. Scan QR with GPay / PhonePe / Paytm & pay ₹{selectedDoctor.fee || selectedDoctor.consultationFee || 500}<br />

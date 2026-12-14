@@ -3,7 +3,7 @@ import Navbar from '../common/Navbar';
 import api from '../../utils/api';
 import {
   User as UserIcon, Mail, Phone as PhoneIcon, MapPin, Activity,
-  Stethoscope, Shield, Edit2, Camera, Star, Save, X, Loader2, MessageSquare, ThumbsUp
+  Stethoscope, Shield, Edit2, Camera, Star, Save, X, Loader2, MessageSquare, ThumbsUp, RefreshCw
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { useNavigate } from 'react-router-dom';
@@ -30,7 +30,10 @@ const DocProfile = () => {
     age: ''
   });
   const [reviews, setReviews] = useState([]);
-  const [avgRating, setAvgRating] = useState('4.8');
+  const [avgRating, setAvgRating] = useState('0.0');
+  const [starFilter, setStarFilter] = useState('all');
+  const [reviewSort, setReviewSort] = useState('newest');
+  const [reviewsLoading, setReviewsLoading] = useState(false);
 
   const fetchProfile = async () => {
     setLoading(true);
@@ -56,14 +59,17 @@ const DocProfile = () => {
   };
 
   const fetchReviews = async () => {
+    setReviewsLoading(true);
     try {
       const { data } = await api.get('/doctor/reviews');
       if (data.success) {
         setReviews(data.reviews || []);
-        setAvgRating(data.avgRating || '4.8');
+        setAvgRating(String(data.avgRating || '0.0'));
       }
     } catch (err) {
       console.warn("Failed to fetch doctor reviews", err);
+    } finally {
+      setReviewsLoading(false);
     }
   };
 
@@ -167,12 +173,20 @@ const DocProfile = () => {
                       <h2 className="text-2xl font-black text-white uppercase tracking-tight">{user?.name}</h2>
                     )}
                     <p className="text-blue-400 font-bold text-sm tracking-widest uppercase mt-1">{profile?.specialization || 'Consultant'}</p>
-                    <div className="mt-6 flex justify-center gap-4">
+                    {user?.doctorId && (
+                      <p className="text-[10px] font-black text-zinc-500 uppercase tracking-[0.25em] mt-1">{user.doctorId}</p>
+                    )}
+                    <div className="mt-6 flex justify-center gap-3 flex-wrap">
                        <div className="bg-amber-500/10 border border-amber-500/20 px-4 py-2 rounded-2xl flex items-center gap-1.5 text-amber-400 font-black text-xs">
-                          <Star size={14} className="fill-current" /> 4.7
+                          <Star size={14} className="fill-current" /> {reviews.length > 0 ? avgRating : 'New'}
+                          {reviews.length > 0 && <span className="text-[10px] text-amber-300/70 font-bold">({reviews.length})</span>}
                        </div>
-                       <div className="bg-blue-500/10 border border-blue-500/20 px-4 py-2 rounded-2xl flex items-center gap-1.5 text-blue-400 font-black text-xs">
-                          <Shield size={14} /> VERIFIED
+                       <div className={`px-4 py-2 rounded-2xl flex items-center gap-1.5 font-black text-xs border ${
+                         profile?.isVerified !== false
+                           ? 'bg-blue-500/10 border-blue-500/20 text-blue-400'
+                           : 'bg-amber-500/10 border-amber-500/20 text-amber-400'
+                       }`}>
+                          <Shield size={14} /> {profile?.isVerified !== false ? 'VERIFIED' : 'PENDING'}
                        </div>
                     </div>
                   </div>
@@ -330,47 +344,222 @@ const DocProfile = () => {
                 </div>
 
                 {/* PATIENT FEEDBACK & REVIEWS */}
-                <div className={`p-10 rounded-[48px] border shadow-sm transition-all duration-500 text-left ${theme === 'dark' ? 'bg-[#0A0A0A] border-white/5' : 'bg-white border-slate-100'}`}>
-                   <div className="flex items-center justify-between mb-8">
-                      <h3 className="text-lg font-black text-white flex items-center gap-3 uppercase tracking-tight">
-                        <Star size={22} className="text-amber-400 fill-current" /> Patient Feedback & Reviews ({reviews.length})
-                      </h3>
-                      <div className="px-4 py-1.5 bg-amber-500/10 border border-amber-500/20 text-amber-400 rounded-xl font-black text-xs flex items-center gap-2">
-                         <Star size={14} className="fill-current" /> {avgRating} Overall Rating
-                      </div>
-                   </div>
+                {(() => {
+                  const isDark = theme === 'dark';
+                  const starCounts = [5, 4, 3, 2, 1].map((star) => ({
+                    star,
+                    count: reviews.filter(r => Math.round(Number(r.rating || 0)) === star).length
+                  }));
 
-                   <div className="space-y-4">
-                      {reviews.length > 0 ? (
-                        reviews.map((r, idx) => (
-                          <div key={idx} className="p-6 bg-white/5 border border-white/5 rounded-3xl space-y-3">
-                             <div className="flex items-center justify-between">
-                                <div className="flex items-center gap-3">
-                                   <div className="w-10 h-10 rounded-xl bg-blue-600/10 border border-blue-500/20 flex items-center justify-center text-blue-400 font-black text-xs uppercase">
-                                      {r.patientName?.charAt(0) || 'P'}
-                                   </div>
-                                   <div className="text-left">
-                                      <p className="text-xs font-black text-white uppercase">{r.patientName || 'Verified Patient'}</p>
-                                      <p className="text-[9px] font-bold text-zinc-500">{new Date(r.createdAt || r.reviewDate || Date.now()).toLocaleDateString()}</p>
-                                   </div>
-                                </div>
-                                <div className="flex items-center gap-1 text-amber-400 font-black text-xs">
-                                   {[...Array(5)].map((_, i) => (
-                                      <Star key={i} size={12} className={i < Math.floor(r.rating || 5) ? 'fill-current' : 'text-zinc-700'} />
-                                   ))}
-                                   <span className="ml-1 text-white">({r.rating || 5}.0)</span>
-                                </div>
-                             </div>
-                             <p className="text-xs font-medium text-zinc-300 italic">"{r.reviewComment || r.comment || 'Clinical feedback synchronized.'}"</p>
+                  const displayedReviews = [...reviews]
+                    .filter((r) => {
+                      const val = Math.round(Number(r.rating || 5));
+                      if (starFilter === '5') return val === 5;
+                      if (starFilter === '4') return val === 4;
+                      if (starFilter === 'low') return val <= 3;
+                      return true;
+                    })
+                    .sort((a, b) => {
+                      if (reviewSort === 'highest') return Number(b.rating || 0) - Number(a.rating || 0);
+                      if (reviewSort === 'lowest') return Number(a.rating || 0) - Number(b.rating || 0);
+                      return new Date(b.createdAt || b.reviewDate || 0) - new Date(a.createdAt || a.reviewDate || 0);
+                    });
+
+                  return (
+                    <div className={`p-6 sm:p-10 rounded-[40px] sm:rounded-[48px] border shadow-sm transition-all duration-500 text-left ${isDark ? 'bg-[#0A0A0A] border-white/5' : 'bg-white border-slate-100'}`}>
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
+                        <div>
+                          <h3 className={`text-lg font-black flex items-center gap-3 uppercase tracking-tight ${isDark ? 'text-white' : 'text-slate-800'}`}>
+                            <Star size={22} className="text-amber-400 fill-current shrink-0" />
+                            <span>Patient Feedback & Reviews ({reviews.length})</span>
+                          </h3>
+                          <p className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest mt-1">
+                            Verified patient ratings & clinical interaction observations
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 self-start sm:self-auto">
+                          <div className="px-4 py-2 bg-amber-500/10 border border-amber-500/20 text-amber-400 rounded-xl font-black text-xs flex items-center gap-2">
+                            <Star size={14} className="fill-current" /> {reviews.length > 0 ? avgRating : '0.0'} Overall
                           </div>
-                        ))
-                      ) : (
-                        <div className="py-12 text-center text-zinc-500 italic text-xs font-bold uppercase tracking-widest">
-                           No patient reviews logged in registry yet.
+                          <button
+                            type="button"
+                            onClick={fetchReviews}
+                            disabled={reviewsLoading}
+                            title="Refresh reviews"
+                            className={`p-2.5 rounded-xl border transition-all ${isDark ? 'bg-white/5 border-white/10 text-zinc-400 hover:text-white' : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'}`}
+                          >
+                            <RefreshCw size={15} className={reviewsLoading ? 'animate-spin text-blue-400' : ''} />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Rating Summary & Breakdown */}
+                      {reviews.length > 0 && (
+                        <div className={`mb-8 p-5 sm:p-6 rounded-3xl border grid grid-cols-1 md:grid-cols-12 gap-6 items-center ${isDark ? 'bg-white/[0.03] border-white/5' : 'bg-slate-50 border-slate-100'}`}>
+                          <div className={`md:col-span-4 text-center md:text-left md:border-r md:pr-6 ${isDark ? 'border-white/5' : 'border-slate-200'}`}>
+                            <div className="flex items-baseline justify-center md:justify-start gap-2">
+                              <span className={`text-4xl font-black tracking-tighter ${isDark ? 'text-white' : 'text-slate-900'}`}>{avgRating}</span>
+                              <span className="text-xs font-bold text-zinc-500">/ 5.0</span>
+                            </div>
+                            <div className="flex items-center justify-center md:justify-start gap-1 text-amber-400 my-2">
+                              {[...Array(5)].map((_, i) => (
+                                <Star key={i} size={15} className={i < Math.round(Number(avgRating)) ? 'fill-current' : 'text-zinc-700'} />
+                              ))}
+                            </div>
+                            <p className="text-[10px] font-black uppercase tracking-widest text-zinc-500">
+                              Based on {reviews.length} {reviews.length === 1 ? 'Review' : 'Reviews'}
+                            </p>
+                          </div>
+
+                          <div className="md:col-span-8 space-y-2">
+                            {starCounts.map(({ star, count }) => {
+                              const pct = reviews.length > 0 ? Math.round((count / reviews.length) * 100) : 0;
+                              return (
+                                <div key={star} className="flex items-center gap-3">
+                                  <span className="text-[10px] font-black text-zinc-400 w-7 flex items-center gap-1 shrink-0">
+                                    {star} <Star size={10} className="text-amber-400 fill-current" />
+                                  </span>
+                                  <div className={`flex-1 h-2 rounded-full overflow-hidden ${isDark ? 'bg-white/5' : 'bg-slate-200'}`}>
+                                    <div
+                                      className="h-full rounded-full bg-gradient-to-r from-amber-500 to-amber-400 transition-all duration-500"
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
+                                  <span className="text-[10px] font-bold text-zinc-500 w-10 text-right shrink-0">{count}</span>
+                                </div>
+                              );
+                            })}
+                          </div>
                         </div>
                       )}
-                   </div>
-                </div>
+
+                      {/* Filter & Sort Controls */}
+                      {reviews.length > 0 && (
+                        <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+                          <div className="flex flex-wrap gap-2">
+                            {[
+                              { id: 'all', label: `All (${reviews.length})` },
+                              { id: '5', label: '5 ★' },
+                              { id: '4', label: '4 ★' },
+                              { id: 'low', label: '≤ 3 ★' }
+                            ].map((tab) => (
+                              <button
+                                key={tab.id}
+                                type="button"
+                                onClick={() => setStarFilter(tab.id)}
+                                className={`px-3.5 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all border ${
+                                  starFilter === tab.id
+                                    ? 'bg-blue-600 border-blue-500 text-white shadow-lg shadow-blue-500/20'
+                                    : isDark
+                                      ? 'bg-white/5 border-white/5 text-zinc-400 hover:text-white'
+                                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                                }`}
+                              >
+                                {tab.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          <select
+                            value={reviewSort}
+                            onChange={(e) => setReviewSort(e.target.value)}
+                            className={`px-3.5 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border outline-none cursor-pointer ${
+                              isDark ? 'bg-zinc-900 border-white/10 text-zinc-300' : 'bg-white border-slate-200 text-slate-700'
+                            }`}
+                          >
+                            <option value="newest">Newest First</option>
+                            <option value="highest">Highest Rated</option>
+                            <option value="lowest">Lowest Rated</option>
+                          </select>
+                        </div>
+                      )}
+
+                      {/* Reviews List */}
+                      <div className="space-y-4">
+                        {displayedReviews.length > 0 ? (
+                          displayedReviews.map((r, idx) => {
+                            const ratingVal = Number(r.rating || 5);
+                            return (
+                              <div
+                                key={r._id || r.reviewId || idx}
+                                className={`p-5 sm:p-6 rounded-3xl border space-y-3.5 transition-all ${
+                                  isDark
+                                    ? 'bg-white/[0.04] border-white/5 hover:border-blue-500/25'
+                                    : 'bg-slate-50/70 border-slate-200 hover:border-blue-300'
+                                }`}
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-3">
+                                  <div className="flex items-center gap-3.5 min-w-0">
+                                    <div className="w-11 h-11 rounded-2xl bg-blue-600/15 border border-blue-500/25 flex items-center justify-center text-blue-400 font-black text-sm uppercase shrink-0">
+                                      {(r.patientName || 'P').charAt(0)}
+                                    </div>
+                                    <div className="text-left min-w-0">
+                                      <div className="flex items-center gap-2 flex-wrap">
+                                        <p className={`text-xs font-black uppercase truncate ${isDark ? 'text-white' : 'text-slate-800'}`}>
+                                          {r.patientName || 'Verified Patient'}
+                                        </p>
+                                        {r.patientId && (
+                                          <span className="px-2 py-0.5 rounded-md bg-blue-500/10 border border-blue-500/20 text-blue-400 text-[8px] font-black uppercase tracking-widest">
+                                            {r.patientId}
+                                          </span>
+                                        )}
+                                        <span className={`px-2 py-0.5 rounded-md text-[8px] font-black uppercase tracking-widest border ${
+                                          r.status === 'Flagged'
+                                            ? 'bg-rose-500/10 border-rose-500/20 text-rose-400'
+                                            : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
+                                        }`}>
+                                          {r.status || 'Published'}
+                                        </span>
+                                      </div>
+                                      <p className="text-[9px] font-bold text-zinc-500 mt-0.5">
+                                        {new Date(r.createdAt || r.reviewDate || Date.now()).toLocaleDateString(undefined, {
+                                          year: 'numeric',
+                                          month: 'short',
+                                          day: 'numeric'
+                                        })}
+                                        {r.reviewId ? ` • ${r.reviewId}` : ''}
+                                      </p>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center gap-3 shrink-0">
+                                    <div className={`flex items-center gap-1 px-3 py-1.5 rounded-xl border text-amber-400 font-black text-xs ${isDark ? 'bg-black/40 border-white/5' : 'bg-white border-slate-200'}`}>
+                                      {[...Array(5)].map((_, i) => (
+                                        <Star key={i} size={12} className={i < Math.round(ratingVal) ? 'fill-current' : 'text-zinc-700'} />
+                                      ))}
+                                      <span className={`ml-1.5 ${isDark ? 'text-white' : 'text-slate-800'}`}>({ratingVal.toFixed(1)})</span>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <p className={`text-xs sm:text-sm font-medium italic leading-relaxed break-words pl-1 ${isDark ? 'text-zinc-200' : 'text-slate-700'}`}>
+                                  "{(r.reviewComment || r.comment || 'Clinical feedback synchronized.').trim()}"
+                                </p>
+
+                                {r.patientId && (
+                                  <div className="flex justify-end pt-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => navigate('/doctor/chat', { state: { startChat: true, targetUserId: r.patientId } })}
+                                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600/10 hover:bg-blue-600/20 border border-blue-500/20 text-blue-400 text-[9px] font-black uppercase tracking-widest transition-all"
+                                    >
+                                      <MessageSquare size={11} /> Message Patient
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })
+                        ) : (
+                          <div className="py-12 text-center text-zinc-500 italic text-xs font-bold uppercase tracking-widest">
+                            {reviews.length === 0 ? 'No patient reviews logged in registry yet.' : 'No reviews match this star filter.'}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
             </div>

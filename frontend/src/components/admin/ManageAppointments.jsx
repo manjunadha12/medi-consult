@@ -28,6 +28,13 @@ const ManageAppointments = () => {
     }
   };
 
+  const getScreenshotUrl = (path) => {
+    if (!path) return '';
+    if (path.startsWith('http://') || path.startsWith('https://')) return path;
+    const clean = path.replace(/\\/g, '/');
+    return clean.startsWith('/') ? clean : `/${clean}`;
+  };
+
   const verifyPayment = async (id) => {
     try {
       await api.put(`/appointments/payment-status/${id}`, { status: 'Paid' });
@@ -196,7 +203,7 @@ const ManageAppointments = () => {
 
               <div className="flex-1 overflow-y-auto p-6 bg-black/20 custom-scrollbar flex items-center justify-center">
                  <img
-                   src={`${BACKEND_URL}/${selectedProof.paymentScreenshot.replace(/\\/g, '/')}`}
+                   src={getScreenshotUrl(selectedProof.paymentScreenshot)}
                    alt="Payment Screenshot Proof"
                    className="max-w-full rounded-2xl shadow-2xl border border-white/10"
                    onError={(e) => {

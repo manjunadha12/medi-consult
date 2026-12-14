@@ -33,7 +33,7 @@ const AdminDashboard = () => {
     try {
       const [summaryRes, roomsRes] = await Promise.all([
         api.get('/admin/dashboard-summary'),
-        api.get('/appointments/doctor-queue')
+        api.get('/appointments/global-queue')
       ]);
       setSummary(summaryRes.data);
       setLiveRooms(Array.isArray(roomsRes.data) ? roomsRes.data.filter(r => r.status === 'Live' || r.status === 'Pending') : []);
@@ -66,8 +66,8 @@ const AdminDashboard = () => {
     <div className={`flex min-h-screen transition-colors duration-500 text-left ${theme === 'dark' ? 'bg-[#050505] text-zinc-300' : 'bg-[#F8FAFC] text-slate-600'}`}>
       <div className="flex-1 flex flex-col overflow-hidden relative">
         <Navbar />
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 space-y-6 lg:space-y-10 custom-scrollbar relative z-10 flex flex-col">
-          <div className="max-w-[1600px] w-full mx-auto flex-1 space-y-6 sm:space-y-10">
+        <main className="flex-1 overflow-y-auto custom-scrollbar relative z-10 flex flex-col">
+          <div className="max-w-[1600px] w-full mx-auto flex-1 p-4 sm:p-6 lg:p-8 space-y-6 lg:space-y-10">
 
             <header className="flex flex-col md:flex-row justify-between items-start md:items-end gap-4 sm:gap-6">
               <div className="text-left">
@@ -140,7 +140,7 @@ const AdminDashboard = () => {
                         <div key={i} className={`p-4 sm:p-6 border rounded-[24px] sm:rounded-[32px] flex items-center justify-between group transition-all ${theme === 'dark' ? 'bg-white/5 border-white/5 hover:bg-white/10 hover:border-blue-500/30' : 'bg-slate-50 border-slate-100 hover:bg-white hover:border-blue-200'}`}>
                            <div className="flex items-center gap-4 sm:gap-6 text-left">
                               <div className={`w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl flex items-center justify-center text-blue-600 shadow-sm border font-black text-[10px] sm:text-xs transition-all shrink-0 ${theme === 'dark' ? 'bg-white/5 border-white/10' : 'bg-white border-slate-100'}`}>
-                                 #{room.tokenNumber}
+                                 #{String(room.tokenNumber || 1).padStart(3, '0')}
                               </div>
                               <div className="overflow-hidden">
                                  <p className={`text-xs sm:text-sm font-black uppercase tracking-tight truncate ${theme === 'dark' ? 'text-zinc-200' : 'text-gray-800'}`}>{room.doctorName || 'Dr. Arjun'} ↔ {room.patientName || 'PATIENT'}</p>
@@ -252,7 +252,7 @@ const AdminDashboard = () => {
 
           </div>
 
-          <div className="mt-20 shrink-0">
+          <div className="mt-10 shrink-0 w-full">
              <Footer />
           </div>
         </main>

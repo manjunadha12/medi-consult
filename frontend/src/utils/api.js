@@ -2,13 +2,20 @@ import axios from 'axios';
 
 /**
  * [MOBILE HANDSHAKE CONFIG]
- * Current PC IPv4 Address: 172.20.10.7
+ * Current PC IPv4 Address: 10.233.229.15
  */
+const DEFAULT_DEV_PC_IP = import.meta.env?.VITE_DEV_PC_IP || '10.233.229.15';
+
 const getDevPcIp = () => {
-  if (typeof window !== 'undefined' && window.localStorage?.getItem('DEV_PC_IP')) {
-    return window.localStorage.getItem('DEV_PC_IP');
+  if (typeof window !== 'undefined') {
+    if (window.localStorage?.getItem('DEV_PC_IP')) {
+      return window.localStorage.getItem('DEV_PC_IP');
+    }
+    if (window.location.hostname && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
+      return window.location.hostname;
+    }
   }
-  return '172.20.10.7';
+  return DEFAULT_DEV_PC_IP;
 };
 
 const DEV_PC_IP = getDevPcIp();
@@ -17,7 +24,7 @@ const PROTOCOL = 'http';
 
 const getIsNative = () => {
   if (typeof window === 'undefined') return false;
-  const { origin, hostname } = window.location;
+  const { origin } = window.location;
   // Capacitor uses 'https://localhost' or 'capacitor://localhost'
   return origin.startsWith('capacitor:') ||
          (origin.includes('://localhost') && !window.location.port);
@@ -42,8 +49,10 @@ const getBaseURL = () => {
 };
 
 export const getBackendURL = () => {
-  if (typeof window === 'undefined') return `${PROTOCOL}://localhost:${BACKEND_PORT}`;
-  return isNative ? resolveMobileBackendUrl() : '';
+  if (typeof window === 'undefined') return `${PROTOCOL}://${DEFAULT_DEV_PC_IP}:${BACKEND_PORT}`;
+  if (isNative) return resolveMobileBackendUrl();
+  // In browser/Vite dev mode, use same-origin so Vite proxies /socket.io, /api, and /uploads reliably regardless of DHCP IP changes
+  return window.location.origin;
 };
 
 export const BACKEND_URL = getBackendURL();
@@ -107,6 +116,14 @@ const api = axios.create({
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('mediconsult_token');
   if (token) config.headers.Authorization = `Bearer ${token}`;
+  if (config.data instanceof FormData) {
+    // Allow browser/WebView to set multipart boundary automatically instead of application/json
+    if (typeof config.headers?.delete === 'function') {
+      config.headers.delete('Content-Type');
+    } else if (config.headers) {
+      delete config.headers['Content-Type'];
+    }
+  }
   return config;
 });
 

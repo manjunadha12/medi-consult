@@ -157,8 +157,9 @@ Return ONLY valid JSON matching:
     // console.log(`[AI_FRACTURE] ...`);
 
     let parsed = null;
-    const apiKey = process.env.GEMINI_API_KEY;
-    const openrouterKey = process.env.OPENROUTER_API_KEY;
+    // Zero external AI/Gemini API calls - use local analysis only
+    const apiKey = null;
+    const openrouterKey = null;
 
     // 1. Try Direct Google Gemini API first with multiple model fallbacks
     if (apiKey) {

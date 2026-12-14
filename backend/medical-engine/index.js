@@ -22,10 +22,17 @@ export async function processMedicalDocument({ filePath, fileName = '', previous
   // 2. Extraction Layer (Document Detection & Strict Gatekeeping)
   const classification = detectDocument(extractedDoc);
 
-  const lowerName = (fileName || filePath || category || '').toLowerCase();
-  const isMedicalFilename = lowerName.includes('ct') || lowerName.includes('brain') || lowerName.includes('scan') || lowerName.includes('mri') || lowerName.includes('blood') || lowerName.includes('lab') || lowerName.includes('report') || lowerName.includes('x-ray') || lowerName.includes('prescription') || lowerName.includes('ecg') || lowerName.includes('ultrasound') || lowerName.includes('arun') || lowerName.includes('bone') || lowerName.includes('fracture') || (category && category !== 'General' && category !== 'Auto-Detect');
+  const lowerName = (fileName || '').toLowerCase();
+  const isMedicalFilename = (
+    lowerName.includes('ct') || lowerName.includes('brain') || lowerName.includes('scan') ||
+    lowerName.includes('mri') || lowerName.includes('blood') || lowerName.includes('lab') ||
+    lowerName.includes('x-ray') || lowerName.includes('prescription') || lowerName.includes('ecg') ||
+    lowerName.includes('ultrasound') || lowerName.includes('bone') || lowerName.includes('fracture') ||
+    (category && category !== 'General' && category !== 'Auto-Detect')
+  );
 
-  if (isMedicalFilename && (classification.isNonMedicalImage || !extractedDoc.isReadableDocument)) {
+  // Only allow filename hints to rescue low-contrast scans, never genuine non-medical documents
+  if (isMedicalFilename && classification.documentType !== 'NON_MEDICAL' && (classification.isNonMedicalImage || !extractedDoc.isReadableDocument)) {
     classification.isNonMedicalImage = false;
     extractedDoc.isReadableDocument = true;
   }
@@ -135,14 +142,19 @@ export async function processMedicalDocument({ filePath, fileName = '', previous
       fileName: extractedDoc.fileName || fileName,
       fileType: extractedDoc.fileType,
       category: rawCategory,
-      extractedText: parsedData.clinicalNotes?.findingsText || extractedDoc.fullText || '',
-      structuredResults: validatedResults
+      extractedText: extractedDoc.fullText || parsedData.clinicalNotes?.findingsText || '',
+      structuredResults: validatedResults,
+      documentType: classification.documentType,
+      isRadiographFilm: Boolean(extractedDoc.isRadiographFilm)
     });
   } catch (mlErr) {
     console.warn(`[SCANNER_ML_WARN] Machine Learning dispatch skipped: ${mlErr.message}`);
   }
 
-  if (mlInferenceResult && mlInferenceResult.modelUsed) {
+  const isSpecializedCvOrBiosignal = mlInferenceResult && mlInferenceResult.modelUsed &&
+    !['Clinical-Document-NLP', 'Standard-Rule-Engine'].includes(mlInferenceResult.modelType);
+
+  if (isSpecializedCvOrBiosignal) {
     parsedData.diagnosticFindings.push({
       type: 'clinical_ml_model',
       procedure: `Clinical Machine Learning Model (${mlInferenceResult.modelUsed})`,
@@ -177,6 +189,8 @@ export async function processMedicalDocument({ filePath, fileName = '', previous
   const baseResult = {
     engineVersion: medicalDb.version,
     engineName: medicalDb.system,
+    documentType: classification.documentType,
+    isRadiographFilm: Boolean(extractedDoc.isRadiographFilm),
     isNonMedicalImage: false,
     processingTimeMs,
     fileMetadata: {
@@ -210,11 +224,13 @@ export async function processMedicalDocument({ filePath, fileName = '', previous
   };
 
   // 5. Report Layer & Textbook References: Clinical Synthesis, Risks, Recommendations, Routing, Citations
-  const bookSearch = searchMedicalTextbooks({
+  const bookSearch = await searchMedicalTextbooks({
     structuredResults: validatedResults,
     diagnosticFindings: parsedData.diagnosticFindings,
     relationshipPatterns,
-    documentBadges: classification.documentBadges
+    documentBadges: classification.documentBadges,
+    clinicalNotes: parsedData.clinicalNotes,
+    extractedText: extractedDoc.fullText || ''
   });
 
   const clinicalReport = generateClinicalReport(baseResult);

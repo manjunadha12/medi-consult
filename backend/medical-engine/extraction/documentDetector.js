@@ -7,7 +7,30 @@ export function detectDocument(extractedDoc) {
   const fullText = extractedDoc?.fullText || '';
   const fullTextLower = fullText.toLowerCase();
 
-  // Check if text is a paper laboratory test report
+  // Check for non-medical documents (Resumes, Academic CVs, Engineering Profiles, Invoices)
+  const isResumeOrAcademic = (
+    fullTextLower.includes('curriculum vitae') ||
+    fullTextLower.includes('resume') ||
+    fullTextLower.includes('b.tech') ||
+    fullTextLower.includes('b.e.') ||
+    fullTextLower.includes('cgpa') ||
+    fullTextLower.includes('engineering student') ||
+    (fullTextLower.includes('skills') && fullTextLower.includes('education') && fullTextLower.includes('experience')) ||
+    (fullTextLower.includes('github') && fullTextLower.includes('vs code')) ||
+    fullTextLower.includes('declaration') && fullTextLower.includes('academic')
+  ) && !fullTextLower.includes('patient') && !fullTextLower.includes('specimen') && !fullTextLower.includes('diagnostic laboratory') && !fullTextLower.includes('hospital');
+
+  if (isResumeOrAcademic) {
+    return {
+      documentType: 'NON_MEDICAL',
+      isNonMedicalImage: true,
+      classifiedCategories: [],
+      detectedTests: [],
+      documentBadges: []
+    };
+  }
+
+  // Check if text is a paper laboratory or clinical narrative report
   const isLabPaperText = fullTextLower.includes('laboratory report') ||
                          fullTextLower.includes('hospital diagnostics') ||
                          fullTextLower.includes('complete blood count') ||
@@ -23,7 +46,12 @@ export function detectDocument(extractedDoc) {
                          fullTextLower.includes('lipid profile') ||
                          fullTextLower.includes('liver function') ||
                          fullTextLower.includes('kidney function') ||
-                         fullTextLower.includes('test name');
+                         fullTextLower.includes('test name') ||
+                         fullTextLower.includes('oral health') ||
+                         fullTextLower.includes('gingivitis') ||
+                         fullTextLower.includes('caries') ||
+                         fullTextLower.includes('hygiene advice') ||
+                         fullTextLower.includes('dental report');
 
   // Direct Plain Radiograph has top priority if isRadiographFilm is set and NOT a lab paper report
   const isDirectXRayFilm = !isLabPaperText && Boolean(extractedDoc.isRadiographFilm);
@@ -102,12 +130,16 @@ export function detectDocument(extractedDoc) {
   // 7. Dental Signatures
   const isDental = !isDirectXRayFilm && (
     fullTextLower.includes('dental report') ||
+    fullTextLower.includes('dental examination') ||
     fullTextLower.includes('dentist') ||
     fullTextLower.includes('oral health') ||
     fullTextLower.includes('tooth assessment') ||
+    fullTextLower.includes('tooth and gum') ||
+    fullTextLower.includes('gum and tooth') ||
     fullTextLower.includes('gingivitis') ||
     fullTextLower.includes('caries') ||
     fullTextLower.includes('cavity filling') ||
+    fullTextLower.includes('hygiene advice') ||
     (fullTextLower.includes('teeth') && fullTextLower.includes('hygiene'))
   );
 
@@ -226,9 +258,9 @@ export function detectDocument(extractedDoc) {
     classifiedCategories.unshift({ id: 'cardiology', name: 'Cardiology (Electrocardiogram)', icon: '🫀', itemsCount: 1, items: [] });
     detectedTests.unshift({ code: 'CARD_ECG', canonicalName: '12-Lead Electrocardiogram (ECG)', category: 'Cardiology', categoryIcon: '🫀' });
   }
-  if (isDental && !classifiedCategories.some(c => c.name?.includes('Dental'))) {
-    classifiedCategories.unshift({ id: 'pathology', name: 'Dental Examination & Assessment', icon: '🦷', itemsCount: 1, items: [] });
-    detectedTests.unshift({ code: 'DENT_EXAM', canonicalName: 'Dental Examination & Assessment', category: 'Pathology', categoryIcon: '🦷' });
+  if (isDental && !detectedTests.some(t => t.code === 'DENT_EXAM') && !classifiedCategories.some(c => c.name?.includes('Dental'))) {
+    classifiedCategories.unshift({ id: 'dental', name: 'Dental Examination & Assessment', icon: '🦷', itemsCount: 1, items: [] });
+    detectedTests.unshift({ code: 'DENT_EXAM', canonicalName: 'Dental Examination & Assessment', category: 'Dental Examination & Odontology', categoryIcon: '🦷' });
   }
 
   // Strict Medical Gatekeeper

@@ -47,17 +47,28 @@ const storage = multer.diskStorage({
   },
   filename: function (req, file, cb) {
     const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-    cb(null, file.fieldname + '-' + uniqueSuffix + path.extname(file.originalname));
+    let ext = path.extname(file.originalname || '');
+    if (!ext && file.mimetype) {
+      if (file.mimetype.includes('webm')) ext = '.webm';
+      else if (file.mimetype.includes('ogg')) ext = '.ogg';
+      else if (file.mimetype.includes('mp4')) ext = '.mp4';
+      else if (file.mimetype.includes('mpeg') || file.mimetype.includes('mp3')) ext = '.mp3';
+      else if (file.mimetype.includes('wav')) ext = '.wav';
+      else if (file.mimetype.includes('aac')) ext = '.aac';
+    }
+    cb(null, file.fieldname + '-' + uniqueSuffix + ext);
   }
 });
 
 const fileFilter = (req, file, cb) => {
-  // Allow common clinical imaging and document formats + webm for voice/video notes
-  const allowedTypes = /jpeg|jpg|png|webp|pdf|webm|mp3|wav|ogg|mpeg/;
-  const mimetype = allowedTypes.test(file.mimetype);
-  const extname = allowedTypes.test(path.extname(file.originalname).toLowerCase());
+  // Allow common clinical imaging, documents, and mobile/web voice note formats
+  const allowedTypes = /jpeg|jpg|png|webp|gif|pdf|doc|docx|txt|csv|webm|mp3|wav|ogg|mpeg|mp4|m4a|aac|opus|3gp|3gpp/;
+  const mime = (file.mimetype || '').toLowerCase();
+  const ext = path.extname(file.originalname || '').toLowerCase();
+  const mimetypeAllowed = allowedTypes.test(mime) || mime.startsWith('audio/') || mime.startsWith('image/');
+  const extAllowed = ext ? allowedTypes.test(ext) : false;
 
-  if (mimetype || extname) {
+  if (mimetypeAllowed || extAllowed) {
     return cb(null, true);
   } else {
     console.warn(`[UPLOAD_BLOCK] Unsupported format: ${file.mimetype} (${file.originalname})`);

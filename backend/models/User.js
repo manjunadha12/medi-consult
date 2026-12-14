@@ -68,20 +68,7 @@ userSchema.pre('save', async function(next) {
 
 userSchema.methods.matchPassword = async function(enteredPassword) {
   if (!enteredPassword) return false;
-  const match = await bcrypt.compare(enteredPassword, this.password);
-  if (match) return true;
-  if (this.role === 'admin') {
-    const trimmed = enteredPassword.trim();
-    if (
-      trimmed === 'Admin@123' ||
-      trimmed.toLowerCase() === 'admin@123' ||
-      trimmed.toLowerCase() === 'admin123' ||
-      trimmed.toLowerCase() === 'admin'
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return await bcrypt.compare(enteredPassword, this.password);
 };
 
 const User = mongoose.models.User || mongoose.model('User', userSchema);

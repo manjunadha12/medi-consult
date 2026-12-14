@@ -36,8 +36,7 @@ const ChatSystem = () => {
   // Attachment & Voice States
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
-  const [mediaRecorder, setMediaRecorder] = useState(null);
-  const [audioChunks, setAudioChunks] = useState([]);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
 
   // Call States
   const [activeModal, setActiveModal] = useState(null); // 'prescription', 'report', 'followup', 'refer'
@@ -47,6 +46,11 @@ const ChatSystem = () => {
   const cameraInputRef = useRef(null);
   const chatContainerRef = useRef(null);
   const socketRef = useRef(socket);
+  const mediaRecorderRef = useRef(null);
+  const audioStreamRef = useRef(null);
+  const audioChunksRef = useRef([]);
+  const recordingTimerRef = useRef(null);
+  const cancelRecordingRef = useRef(false);
 
   useEffect(() => {
     if (!socket && user) {
@@ -164,28 +168,29 @@ const ChatSystem = () => {
   };
 
   const handleFileSelect = async (e, type = 'text') => {
-    const file = e.target.files[0];
-    if (!file) return;
+    const file = e.target.files?.[0];
+    if (!file || !activeConversation) return;
 
-    const myMongoId = user?._id?.toString();
-    const myHumanId = user?.userId?.toString();
-    const receiver = activeConversation.participants.find(p =>
-      p.userId?.toString() !== myMongoId && p.humanId?.toString() !== myHumanId
-    );
+    const partner = getPartner(activeConversation);
+    const receiverId = partner?.userId || partner?.humanId;
+    if (!receiverId) return toast.error("Recipient node not found");
 
     const formData = new FormData();
     formData.append('conversationId', activeConversation._id);
     formData.append('text', type === 'image' ? 'Sent an image' : type === 'voice' ? 'Sent a voice note' : `Attached file: ${file.name}`);
     formData.append('type', type === 'image' ? 'image' : type === 'voice' ? 'voice' : 'file');
-    formData.append('receiverId', receiver.userId);
-    formData.append('files', file);
+    formData.append('receiverId', receiverId);
+    formData.append('files', file, file.name || `upload_${Date.now()}`);
 
     try {
       setSending(true);
       const res = await api.post('/chat/send', formData);
       setMessages(prev => [...prev, res.data]);
       scrollToBottom();
-      socket.emit('chat-message', { ...res.data, receiverId: receiver.userId });
+      const activeSocket = socketRef.current || socket;
+      if (activeSocket) {
+        activeSocket.emit('chat-message', { ...res.data, receiverId });
+      }
       fetchConversations();
     } catch (err) {
       console.error("[FILE_SYNC_ERR]", err);
@@ -348,57 +353,124 @@ const ChatSystem = () => {
     }
   };
 
+  const cleanupRecordingResources = () => {
+    if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+    if (audioStreamRef.current) {
+      audioStreamRef.current.getTracks().forEach(track => track.stop());
+      audioStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+    setIsRecording(false);
+    setRecordingSeconds(0);
+  };
+
+  useEffect(() => {
+    return () => {
+      cancelRecordingRef.current = true;
+      try {
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+          mediaRecorderRef.current.stop();
+        }
+      } catch (_) {}
+      cleanupRecordingResources();
+    };
+  }, []);
+
   const startRecording = async () => {
+    if (isRecording || mediaRecorderRef.current) return;
     try {
-      if (!navigator.mediaDevices || !window.MediaRecorder) {
-        return toast.error("Hardware voice node unavailable");
+      if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+        return toast.error("Microphone recording is unavailable on this device");
       }
 
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      audioStreamRef.current = stream;
 
-      // Determine optimal mimeType for stability on older Android WebViews
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm')
-        ? 'audio/webm'
-        : MediaRecorder.isTypeSupported('audio/ogg')
-          ? 'audio/ogg'
-          : 'audio/mp4';
+      const candidateTypes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+        'audio/ogg'
+      ];
+      const chosenMimeType = candidateTypes.find(t => MediaRecorder.isTypeSupported(t)) || '';
 
-      const recorder = new MediaRecorder(stream, { mimeType });
-      const chunks = [];
+      const recorder = chosenMimeType
+        ? new MediaRecorder(stream, { mimeType: chosenMimeType })
+        : new MediaRecorder(stream);
+
+      const finalMimeType = recorder.mimeType || chosenMimeType || 'audio/webm';
+      audioChunksRef.current = [];
+      cancelRecordingRef.current = false;
 
       recorder.ondataavailable = (e) => {
-        if (e.data && e.data.size > 0) chunks.push(e.data);
+        if (e.data && e.data.size > 0) {
+          audioChunksRef.current.push(e.data);
+        }
       };
 
       recorder.onstop = async () => {
-        if (chunks.length === 0) return toast.error("Neural data capture failed");
+        const wasCancelled = cancelRecordingRef.current;
+        const recordedChunks = [...audioChunksRef.current];
+        cleanupRecordingResources();
 
-        const blob = new Blob(chunks, { type: mimeType });
-        const ext = mimeType.includes('webm') ? 'webm' : mimeType.includes('ogg') ? 'ogg' : 'mp4';
-        const file = new File([blob], `voice_note_${Date.now()}.${ext}`, { type: mimeType });
+        if (wasCancelled) {
+          return;
+        }
 
-        // Auto-send voice note
-        const event = { target: { files: [file] } };
-        handleFileSelect(event, 'voice');
+        if (recordedChunks.length === 0) {
+          return toast.error("No audio captured — please speak clearly and record for at least 1 second.");
+        }
 
-        stream.getTracks().forEach(track => track.stop());
+        const blob = new Blob(recordedChunks, { type: finalMimeType });
+        if (!blob.size) {
+          return toast.error("Recorded voice note was empty.");
+        }
+
+        const ext = finalMimeType.includes('mp4') || finalMimeType.includes('aac')
+          ? 'mp4'
+          : finalMimeType.includes('ogg')
+            ? 'ogg'
+            : 'webm';
+        const file = new File([blob], `voice_note_${Date.now()}.${ext}`, { type: finalMimeType });
+
+        await handleFileSelect({ target: { files: [file] } }, 'voice');
       };
 
-      // Use a timeslice for better reliability on some mobile browsers
-      recorder.start(1000);
-      setMediaRecorder(recorder);
+      recorder.start(250);
+      mediaRecorderRef.current = recorder;
+      setRecordingSeconds(0);
       setIsRecording(true);
-      toast.success("Voice sequence active");
+
+      recordingTimerRef.current = setInterval(() => {
+        setRecordingSeconds(s => s + 1);
+      }, 1000);
     } catch (err) {
       console.error("[VOICE_SYNC_ERR]", err);
-      toast.error("Microphone handshake failed");
+      cleanupRecordingResources();
+      if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+        toast.error("Microphone permission denied. Allow microphone access in app/browser settings.");
+      } else {
+        toast.error("Microphone unavailable: " + (err.message || "Permission or hardware error"));
+      }
     }
   };
 
-  const stopRecording = () => {
-    if (mediaRecorder) {
-      mediaRecorder.stop();
-      setIsRecording(false);
+  const stopRecording = (cancel = false) => {
+    cancelRecordingRef.current = Boolean(cancel);
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      try {
+        if (!cancel && typeof recorder.requestData === 'function') {
+          recorder.requestData();
+        }
+      } catch (_) {}
+      recorder.stop();
+    } else {
+      cleanupRecordingResources();
     }
   };
 
@@ -675,7 +747,7 @@ const ChatSystem = () => {
                   </div>
                 </div>
 
-                {!activeConversation.isLocked && (
+                {!activeConversation.isLocked && user?.role !== 'patient' && (
                   <div className="flex items-center gap-2 sm:gap-3">
                     {initializing && <Loader2 size={16} className="animate-spin text-blue-500 mr-2" />}
                     <button
@@ -760,7 +832,10 @@ const ChatSystem = () => {
                                      <div className="mb-3 space-y-2">
                                        {msg.attachments.map((att, idx) => {
                                          const isImage = att.fileType?.startsWith('image/');
-                                         const isAudio = att.fileType?.startsWith('audio/');
+                                         const isAudio =
+                                           msg.type === 'voice' ||
+                                           att.fileType?.startsWith('audio/') ||
+                                           /\.(webm|mp3|wav|ogg|m4a|aac|opus|mp4)$/i.test(att.url || att.name || '');
 
                                          if (isImage) return (
                                            <a key={idx} href={`${BACKEND_URL}${att.url}`} target="_blank" rel="noreferrer">
@@ -769,8 +844,14 @@ const ChatSystem = () => {
                                          );
 
                                          if (isAudio) return (
-                                           <div key={idx} className="flex items-center gap-2 bg-black/20 p-3 rounded-2xl">
-                                             <audio src={`${BACKEND_URL}${att.url}`} controls className="h-8 max-w-[200px]" />
+                                           <div key={idx} className="flex items-center gap-2 bg-black/25 p-2.5 rounded-2xl min-w-[220px]">
+                                             <audio
+                                               src={`${BACKEND_URL}${att.url}`}
+                                               controls
+                                               playsInline
+                                               preload="metadata"
+                                               className="h-9 w-full max-w-[240px]"
+                                             />
                                            </div>
                                          );
 
@@ -921,64 +1002,93 @@ const ChatSystem = () => {
                           </>
                         )}
 
-                        <div className="flex gap-1 sm:gap-2">
-                           <button
-                             type="button"
-                             onClick={() => fileInputRef.current?.click()}
-                             className={`p-3 rounded-2xl transition-all ${theme === 'dark' ? 'text-zinc-500 hover:text-white hover:bg-white/5' : 'text-slate-400 hover:text-slate-800 hover:bg-slate-50'}`}
-                           >
-                             <Paperclip size={20}/>
-                           </button>
-                           <button
-                             type="button"
-                             onClick={() => setShowEmojiPicker(!showEmojiPicker)}
-                             className={`p-3 rounded-2xl transition-all ${showEmojiPicker ? 'text-blue-500 bg-blue-500/10' : theme === 'dark' ? 'text-zinc-500 hover:text-white hover:bg-white/5' : 'text-slate-400 hover:text-slate-800 hover:bg-slate-50'}`}
-                           >
-                             <Smile size={20}/>
-                           </button>
-                           <button
-                             type="button"
-                             onClick={() => cameraInputRef.current?.click()}
-                             className={`p-3 rounded-2xl transition-all hidden sm:block ${theme === 'dark' ? 'text-zinc-500 hover:text-white hover:bg-white/5' : 'text-slate-400 hover:text-slate-800 hover:bg-slate-50'}`}
-                           >
-                             <Camera size={20}/>
-                           </button>
-                        </div>
+                        {isRecording ? (
+                          <div className="flex-1 flex items-center justify-between gap-3 px-3 py-1">
+                            <div className="flex items-center gap-3">
+                              <span className="w-3 h-3 rounded-full bg-rose-500 animate-ping shrink-0" />
+                              <span className="text-xs font-black uppercase tracking-widest text-rose-400">
+                                Recording {String(Math.floor(recordingSeconds / 60)).padStart(2, '0')}:{String(recordingSeconds % 60).padStart(2, '0')}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => stopRecording(true)}
+                                title="Cancel voice note"
+                                className="w-12 h-12 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-400 hover:bg-rose-500/25 flex items-center justify-center transition-all"
+                              >
+                                <Trash2 size={18} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => stopRecording(false)}
+                                title="Send voice note"
+                                className="w-12 h-12 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center shadow-lg shadow-blue-500/30 transition-all active:scale-90"
+                              >
+                                <Send size={18} />
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex gap-1 sm:gap-2">
+                               <button
+                                 type="button"
+                                 onClick={() => fileInputRef.current?.click()}
+                                 className={`p-3 rounded-2xl transition-all ${theme === 'dark' ? 'text-zinc-500 hover:text-white hover:bg-white/5' : 'text-slate-400 hover:text-slate-800 hover:bg-slate-50'}`}
+                               >
+                                 <Paperclip size={20}/>
+                               </button>
+                               <button
+                                 type="button"
+                                 onClick={() => setShowEmojiPicker(!showEmojiPicker)}
+                                 className={`p-3 rounded-2xl transition-all ${showEmojiPicker ? 'text-blue-500 bg-blue-500/10' : theme === 'dark' ? 'text-zinc-500 hover:text-white hover:bg-white/5' : 'text-slate-400 hover:text-slate-800 hover:bg-slate-50'}`}
+                               >
+                                 <Smile size={20}/>
+                               </button>
+                               <button
+                                 type="button"
+                                 onClick={() => cameraInputRef.current?.click()}
+                                 className={`p-3 rounded-2xl transition-all hidden sm:block ${theme === 'dark' ? 'text-zinc-500 hover:text-white hover:bg-white/5' : 'text-slate-400 hover:text-slate-800 hover:bg-slate-50'}`}
+                               >
+                                 <Camera size={20}/>
+                               </button>
+                            </div>
 
-                        <input
-                          type="text"
-                          value={input}
-                          onChange={(e) => setInput(e.target.value)}
-                          placeholder={user.role === 'doctor' ? "PROVIDE CLINICAL INSTRUCTION..." : "DESCRIBE BIOMETRIC ANOMALY..."}
-                          className={`flex-1 bg-transparent border-none outline-none py-4 px-2 text-xs sm:text-sm font-bold placeholder:opacity-50 ${theme === 'dark' ? 'text-white' : 'text-slate-800'}`}
-                        />
+                            <input
+                              type="text"
+                              value={input}
+                              onChange={(e) => setInput(e.target.value)}
+                              placeholder={user.role === 'doctor' ? "PROVIDE CLINICAL INSTRUCTION..." : "DESCRIBE BIOMETRIC ANOMALY..."}
+                              className={`flex-1 bg-transparent border-none outline-none py-4 px-2 text-xs sm:text-sm font-bold placeholder:opacity-50 ${theme === 'dark' ? 'text-white' : 'text-slate-800'}`}
+                            />
 
-                        <div className="flex items-center gap-2 px-2">
-                           {initializing ? (
-                             <div className="w-14 h-14 flex items-center justify-center opacity-30">
-                               <Loader2 className="animate-spin text-blue-500" size={24} />
-                             </div>
-                           ) : !input.trim() ? (
-                             <button
-                               type="button"
-                               onMouseDown={startRecording}
-                               onMouseUp={stopRecording}
-                               onTouchStart={startRecording}
-                               onTouchEnd={stopRecording}
-                               className={`w-14 h-14 rounded-[24px] border transition-all flex items-center justify-center ${isRecording ? 'bg-red-500 border-red-400 text-white animate-pulse' : 'bg-white/5 border-white/5 text-zinc-500 hover:text-blue-500'}`}
-                             >
-                               <Mic size={22}/>
-                             </button>
-                           ) : (
-                             <button
-                               type="submit"
-                               disabled={sending}
-                               className="w-14 h-14 rounded-[24px] bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center shadow-xl shadow-blue-500/30 transition-all active:scale-90"
-                             >
-                               {sending ? <Loader2 className="animate-spin" size={20}/> : <Send size={20}/>}
-                             </button>
-                           )}
-                        </div>
+                            <div className="flex items-center gap-2 px-2">
+                               {initializing ? (
+                                 <div className="w-14 h-14 flex items-center justify-center opacity-30">
+                                   <Loader2 className="animate-spin text-blue-500" size={24} />
+                                 </div>
+                               ) : !input.trim() ? (
+                                 <button
+                                   type="button"
+                                   onClick={startRecording}
+                                   title="Record voice note"
+                                   className={`w-14 h-14 rounded-[24px] border transition-all flex items-center justify-center ${theme === 'dark' ? 'bg-white/5 border-white/5 text-zinc-400 hover:text-blue-500' : 'bg-slate-100 border-slate-200 text-slate-600 hover:text-blue-600'}`}
+                                 >
+                                   <Mic size={22}/>
+                                 </button>
+                               ) : (
+                                 <button
+                                   type="submit"
+                                   disabled={sending}
+                                   className="w-14 h-14 rounded-[24px] bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center shadow-xl shadow-blue-500/30 transition-all active:scale-90"
+                                 >
+                                   {sending ? <Loader2 className="animate-spin" size={20}/> : <Send size={20}/>}
+                                 </button>
+                               )}
+                            </div>
+                          </>
+                        )}
                       </form>
                     </div>
                   </div>

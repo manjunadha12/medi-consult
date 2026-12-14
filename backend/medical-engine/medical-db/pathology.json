@@ -48,6 +48,7 @@
     {
       "id": "dental_exam",
       "code": "DENT_EXAM",
+      "type": "narrative_diagnostic",
       "canonicalName": "Dental Examination & Assessment",
       "aliases": ["dental report", "dentist", "oral health", "tooth assessment", "gingivitis", "caries", "teeth"],
       "category": "Dental Examination & Odontology",

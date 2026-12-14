@@ -19,7 +19,7 @@ export function extractMedicalDocument(extractedDoc, classification) {
 
   // 1. Process Quantitative & Qualitative Structured Parameters
   for (const item of classification.detectedTests) {
-    if (['narrative_diagnostic', 'hybrid_diagnostic'].includes(item.type)) continue;
+    if (['narrative_diagnostic', 'hybrid_diagnostic', 'panel'].includes(item.type) || item.isPanel || item.type === 'panel') continue;
 
     // Search candidate lines for this test
     let matchedLine = null;
@@ -46,7 +46,8 @@ export function extractMedicalDocument(extractedDoc, classification) {
         source: {
           pageNumber: matchedLine.pageNumber,
           lineNumber: matchedLine.lineNumber,
-          lineText: matchedLine.text
+          lineText: matchedLine.text,
+          originalText: matchedLine.text
         },
         confidence: matchedLine.confidence || 90
       });

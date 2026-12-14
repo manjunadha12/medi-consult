@@ -3,6 +3,7 @@ import Conversation from '../models/Conversation.js';
 import Message from '../models/Message.js';
 import User from '../models/User.js';
 import Appointment from '../models/Appointment.js';
+import { createAndEmitNotification } from '../utils/notificationHelper.js';
 
 export const getConversations = async (req, res) => {
   try {
@@ -211,13 +212,43 @@ export const sendMessage = async (req, res) => {
     await message.save();
 
     // Update conversation last message and touch the record
-    await Conversation.findByIdAndUpdate(conversationId, {
+    const updatedConvo = await Conversation.findByIdAndUpdate(conversationId, {
       lastMessage: {
         text: type === 'text' ? (text?.substring(0, 100)) : `Sent a ${type}`,
         senderId,
         timestamp: new Date()
       }
-    });
+    }, { new: true });
+
+    // Dispatch persistent & real-time notification to the recipient
+    try {
+      let recipientTarget = resolvedReceiverId || receiverId;
+      if (!recipientTarget && updatedConvo?.participants?.length) {
+        const otherParticipant = updatedConvo.participants.find(
+          (p) => p.userId && p.userId.toString() !== senderId.toString()
+        );
+        recipientTarget = otherParticipant?.userId || otherParticipant?.humanId;
+      }
+
+      if (recipientTarget && recipientTarget.toString() !== senderId.toString()) {
+        const senderPrefix = req.user.role === 'doctor'
+          ? `Dr. ${req.user.name?.replace(/^Dr\.?\s*/i, '') || 'Specialist'}`
+          : (req.user.name || 'Patient');
+        const preview = type === 'text' || !type
+          ? (text?.trim().substring(0, 90) || 'Sent you a message')
+          : `Sent an attachment (${type})`;
+
+        await createAndEmitNotification({
+          req,
+          targetId: recipientTarget,
+          title: `New Message from ${senderPrefix}`,
+          message: preview,
+          type: 'neural_message'
+        });
+      }
+    } catch (notifErr) {
+      console.warn('[CHAT_NOTIF_WARN]', notifErr.message);
+    }
 
     res.status(201).json(message);
   } catch (error) {
